@@ -15,7 +15,6 @@ final class Settings: ObservableObject {
         }
     }
 
-    @Published var season: Season { didSet { save() } }
     @Published var backend: Backend { didSet { save() } }
     @Published var launchDelay: Double { didSet { save() } }
     @Published var fixStride: Bool { didSet { save() } }
@@ -27,9 +26,7 @@ final class Settings: ObservableObject {
     private let defaults = UserDefaults.standard
 
     init() {
-        let storedSeason = defaults.string(forKey: "season").flatMap(Season.init(rawValue:)) ?? .summer
         let storedBackend = defaults.string(forKey: "backend").flatMap(Backend.init(rawValue:)) ?? .d3dmetal
-        season = storedSeason
         backend = storedBackend
         let delay = defaults.double(forKey: "launchDelay")
         launchDelay = delay == 0 ? 20 : delay
@@ -53,7 +50,6 @@ final class Settings: ObservableObject {
     }
 
     func reset() {
-        season = .summer
         backend = .d3dmetal
         launchDelay = 20
         fixStride = true
@@ -64,7 +60,6 @@ final class Settings: ObservableObject {
     }
 
     private func save() {
-        defaults.set(season.rawValue, forKey: "season")
         defaults.set(backend.rawValue, forKey: "backend")
         defaults.set(launchDelay, forKey: "launchDelay")
         defaults.set(fixStride, forKey: "fixStride")

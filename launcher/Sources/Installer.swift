@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 struct Bottle: Identifiable, Hashable {
     let id: String
@@ -15,31 +16,141 @@ enum LauncherError: LocalizedError {
     case crossOverMissing
     case notABottle(String)
     case patchesMissing(String)
+    case corruptPatch(String)
     case applyFailed(String)
+    case locked
+    case restoreIncomplete([String])
 
     var errorDescription: String? {
         switch self {
         case .crossOverMissing:
             return "CrossOver was not found in /Applications. Install CrossOver 26.3 or newer first."
         case .notABottle(let p):
-            return "No Windows prefix found at " + p + "."
+            return "No Windows prefix was found at " + p + "."
         case .patchesMissing(let p):
             return "Patch files are missing from " + p + "."
+        case .corruptPatch(let name):
+            return name + " does not match the published checksum. Download the release again."
         case .applyFailed(let m):
             return m
+        case .locked:
+            return "Another install or restore is already running for this bottle."
+        case .restoreIncomplete(let files):
+            return "Some files could not be restored: " + files.joined(separator: ", ")
+        }
+    }
+
+    var recoverySuggestion: String? {
+        switch self {
+        case .locked:
+            return "Wait for the current operation to finish, then try again."
+        case .corruptPatch:
+            return "Reinstall the launcher from the official release page."
+        case .restoreIncomplete:
+            return "Keep the *.bak_macintofh4 files and retry, or restore them by hand. See docs/install-manual.md."
+        default:
+            return nil
         }
     }
 }
 
-enum Patch: String, CaseIterable {
+enum Patch: String, CaseIterable, Codable {
     case kernelbase = "kernelbase.dll"
     case d3d12 = "d3d12.dll"
+
+    var summary: String {
+        switch self {
+        case .kernelbase:
+            return "Answers the UWP/VCLibs package query the game blocks on at startup."
+        case .d3d12:
+            return "Proxy between the game and D3DMetal: input stride, aligned heap and exception bypasses."
+        }
+    }
+}
+
+struct PatchStatus: Identifiable {
+    enum State: String {
+        case patched, original, missing, modified
+
+        var label: String {
+            switch self {
+            case .patched: return "Patched"
+            case .original: return "Original"
+            case .missing: return "Missing"
+            case .modified: return "Changed"
+            }
+        }
+    }
+
+    let id: String
+    let patch: Patch
+    let location: String
+    let url: URL
+    let state: State
+    let sha: String?
+    let backupSHA: String?
+}
+
+struct InstallReport {
+    var installed: [String] = []
+    var skipped: [String] = []
+    var warnings: [String] = []
+    var environmentWritten = false
+}
+
+struct RestoreReport {
+    var restored: [String] = []
+    var failed: [String] = []
+    var environmentReverted = false
+}
+
+struct InstallManifest: Codable {
+    struct Entry: Codable {
+        var path: String
+        var backup: String
+        var installedSHA: String
+        var backupSHA: String
+    }
+
+    var version: String
+    var installedAt: Date
+    var entries: [Entry]
+}
+
+final class InstallLock {
+    private let descriptor: Int32
+    private let url: URL
+
+    init(bottle: Bottle) throws {
+        let fm = FileManager.default
+        let dir = bottle.url.appendingPathComponent(".macintofh4")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        url = dir.appendingPathComponent("lock")
+        descriptor = open(url.path, O_CREAT | O_RDWR, 0o644)
+        guard descriptor >= 0 else { throw LauncherError.applyFailed("Could not create the bottle lock file.") }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            throw LauncherError.locked
+        }
+    }
+
+    deinit {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
 }
 
 struct Installer {
+    static let version = "2.0.0"
+    static let managedEnvironmentKeys = [
+        "CX_GRAPHICS_BACKEND", "HB_D3D12_REAL",
+        "HB_TSSHIM_EXPLICIT_INPUT_OFFSETS", "HB_TSSHIM_FIX_WORLD_ENTRY",
+        "HB_TSSHIM_FIX_ALIGNED_HEAP", "HB_TSSHIM_FIX_DRIFT_ZONE"
+    ]
+    static let backupSuffix = ".bak_macintofh4"
+
     let crossOver: URL
     let patches: URL
-
 
     // MARK: - Discovery
 
@@ -56,22 +167,14 @@ struct Installer {
 
     static func locatePatches() -> URL? {
         var candidates: [URL] = []
-        if let res = Bundle.main.resourceURL {
-            candidates.append(res.appendingPathComponent("patches"))
-        }
+        if let res = Bundle.main.resourceURL { candidates.append(res.appendingPathComponent("patches")) }
         let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
         candidates.append(exe.deletingLastPathComponent().appendingPathComponent("patches"))
         candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("patches"))
-        for url in candidates {
-            if FileManager.default.fileExists(atPath: url.appendingPathComponent("kernelbase.dll").path) {
-                return url
-            }
+        for url in candidates where FileManager.default.fileExists(atPath: url.appendingPathComponent("kernelbase.dll").path) {
+            return url
         }
         return nil
-    }
-
-    static func bottleName(_ url: URL) -> String {
-        url.lastPathComponent
     }
 
     static func findGame(in bottle: URL) -> URL? {
@@ -87,10 +190,10 @@ struct Installer {
         let roots = ["Program Files (x86)/Steam", "Program Files/Steam", "SteamLibrary", "Games"]
         for root in roots {
             let base = bottle.appendingPathComponent(root)
-            guard let e = fm.enumerator(at: base, includingPropertiesForKeys: nil,
+            guard let e = fm.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey],
                                         options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
-            for case let item as URL in e {
-                if item.lastPathComponent == "ForzaHorizon4.exe" { return item }
+            for case let item as URL in e where item.lastPathComponent == "ForzaHorizon4.exe" {
+                return item
             }
         }
         return nil
@@ -105,147 +208,437 @@ struct Installer {
         for item in items {
             guard (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
             guard fm.fileExists(atPath: item.appendingPathComponent("drive_c").path) else { continue }
-            out.append(Bottle(id: item.path, url: item, name: bottleName(item), hasGame: findGame(in: item) != nil))
+            out.append(Bottle(id: item.path, url: item, name: item.lastPathComponent, hasGame: findGame(in: item) != nil))
         }
         return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     static func bottle(at url: URL) throws -> Bottle {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: url.appendingPathComponent("drive_c").path) else {
+        guard FileManager.default.fileExists(atPath: url.appendingPathComponent("drive_c").path) else {
             throw LauncherError.notABottle(url.path)
         }
-        return Bottle(id: url.path, url: url, name: bottleName(url), hasGame: findGame(in: url) != nil)
+        return Bottle(id: url.path, url: url, name: url.lastPathComponent, hasGame: findGame(in: url) != nil)
+    }
+
+    // MARK: - Locations
+
+    var engineDir: URL { crossOver.appendingPathComponent("lib/wine/x86_64-windows") }
+    func bottleDir(_ bottle: Bottle) -> URL { bottle.url.appendingPathComponent("drive_c/windows/system32") }
+    func manifestURL(_ bottle: Bottle) -> URL { bottle.url.appendingPathComponent(".macintofh4/manifest.json") }
+
+    func targets(_ bottle: Bottle) -> [(patch: Patch, dir: URL, label: String)] {
+        var out: [(Patch, URL, String)] = []
+        for patch in Patch.allCases { out.append((patch, engineDir, "engine")) }
+        for patch in Patch.allCases { out.append((patch, bottleDir(bottle), "bottle")) }
+        return out
     }
 
     // MARK: - State
 
-    var engineDir: URL { crossOver.appendingPathComponent("lib/wine/x86_64-windows") }
-    func bottleDir(_ bottle: Bottle) -> URL { bottle.url.appendingPathComponent("drive_c/windows/system32") }
+    func status(_ bottle: Bottle) -> [PatchStatus] {
+        let fm = FileManager.default
+        let expected = (try? expectedHashes()) ?? [:]
+        return targets(bottle).map { target in
+            let dst = target.dir.appendingPathComponent(target.patch.rawValue)
+            let bak = dst.appendingPathExtension("bak_macintofh4")
+            let exists = fm.fileExists(atPath: dst.path)
+            let sha = try? Self.sha256(dst)
+            let backupSHA = try? Self.sha256(bak)
+            var state: PatchStatus.State = .missing
+            if let sha {
+                if let want = expected[target.patch.rawValue], sha == want {
+                    state = .patched
+                } else if backupSHA == nil || sha == backupSHA {
+                    state = .original
+                } else {
+                    state = .modified
+                }
+            }
+            return PatchStatus(id: target.patch.rawValue + "." + target.label,
+                               patch: target.patch,
+                               location: target.label,
+                               url: dst,
+                               state: exists ? state : .missing,
+                               sha: sha,
+                               backupSHA: backupSHA)
+        }
+    }
 
     func installed(_ bottle: Bottle) -> Bool {
-        let fm = FileManager.default
-        for dir in [engineDir, bottleDir(bottle)] {
-            for patch in Patch.allCases {
-                if !fm.fileExists(atPath: dir.appendingPathComponent(patch.rawValue).path) { return false }
-            }
-        }
-        return fm.fileExists(atPath: bottle.url.appendingPathComponent("drive_c/windows/system32/apd12.dll").path)
+        status(bottle).allSatisfy { $0.state == .patched }
+    }
+
+    func hasBackups(_ bottle: Bottle) -> Bool {
+        FileManager.default.fileExists(atPath: manifestURL(bottle).path)
+            || targets(bottle).contains { FileManager.default.fileExists(atPath: $0.dir.appendingPathComponent($0.patch.rawValue + Self.backupSuffix).path) }
     }
 
     func missingProvider(_ bottle: Bottle) -> Bool {
-        !FileManager.default.fileExists(atPath: bottle.url.appendingPathComponent("drive_c/windows/system32/apd12.dll").path)
+        !FileManager.default.fileExists(atPath: bottleDir(bottle).appendingPathComponent("apd12.dll").path)
+    }
+
+    // MARK: - Checksums
+
+    static func sha256(_ url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 1 << 20) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Hashes of the patch files this build expects: SHA256SUMS when shipped,
+    /// otherwise the files next to the launcher.
+    func expectedHashes() throws -> [String: String] {
+        var out: [String: String] = [:]
+        let sums = patches.appendingPathComponent("SHA256SUMS")
+        if let text = try? String(contentsOf: sums, encoding: .utf8) {
+            for line in text.split(separator: "\n") {
+                let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+                guard parts.count >= 2 else { continue }
+                let name = parts.last!.trimmingCharacters(in: CharacterSet(charactersIn: "*"))
+                if Patch(rawValue: name) != nil { out[name] = String(parts[0]).lowercased() }
+            }
+        }
+        for patch in Patch.allCases where out[patch.rawValue] == nil {
+            let src = patches.appendingPathComponent(patch.rawValue)
+            if let sha = try? Self.sha256(src) { out[patch.rawValue] = sha }
+        }
+        return out
+    }
+
+    func validatePatchSources() throws -> [Patch: String] {
+        let fm = FileManager.default
+        var hashes: [Patch: String] = [:]
+        for patch in Patch.allCases {
+            let src = patches.appendingPathComponent(patch.rawValue)
+            guard fm.fileExists(atPath: src.path) else { throw LauncherError.patchesMissing(patches.path) }
+            let size = (try? src.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard size > 64 * 1024 else { throw LauncherError.corruptPatch(patch.rawValue) }
+            let handle = try FileHandle(forReadingFrom: src)
+            let magic = (try? handle.read(upToCount: 2)) ?? Data()
+            try? handle.close()
+            guard magic == Data([0x4D, 0x5A]) else { throw LauncherError.corruptPatch(patch.rawValue) }
+            let sha = try Self.sha256(src)
+            hashes[patch] = sha
+        }
+        let expected = try expectedHashes()
+        for (patch, sha) in hashes {
+            if let want = expected[patch.rawValue], want != sha {
+                throw LauncherError.corruptPatch(patch.rawValue)
+            }
+        }
+        return hashes
     }
 
     // MARK: - Install
 
-    func install(into bottle: Bottle, env: [String: String], log: (String) -> Void) throws {
+    func install(into bottle: Bottle, env: [String: String], progress: (String) -> Void) throws -> InstallReport {
+        let lock = try InstallLock(bottle: bottle)
+        defer { _ = lock }
+
         let fm = FileManager.default
-        guard fm.fileExists(atPath: patches.appendingPathComponent("kernelbase.dll").path) else {
-            throw LauncherError.patchesMissing(patches.path)
-        }
         guard fm.fileExists(atPath: engineDir.path) else {
-            throw LauncherError.applyFailed("CrossOver engine directory is missing: " + engineDir.path)
+            throw LauncherError.applyFailed("The CrossOver engine directory is missing: " + engineDir.path)
+        }
+        guard fm.fileExists(atPath: bottleDir(bottle).path) else {
+            throw LauncherError.applyFailed("This bottle has no drive_c/windows/system32 directory.")
         }
 
-        for dir in [engineDir, bottleDir(bottle)] {
-            for patch in Patch.allCases {
-                let src = patches.appendingPathComponent(patch.rawValue)
-                let dst = dir.appendingPathComponent(patch.rawValue)
-                let bak = dir.appendingPathComponent(patch.rawValue + ".bak_macintofh4")
-                if fm.fileExists(atPath: dst.path), !fm.fileExists(atPath: bak.path) {
-                    try fm.copyItem(at: dst, to: bak)
-                    log("backed up " + dst.path)
-                }
-                if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
-                try fm.copyItem(at: src, to: dst)
-                let a = try Self.sha256(src)
-                let b = try Self.sha256(dst)
-                guard a == b else { throw LauncherError.applyFailed("checksum mismatch after copying " + dst.path) }
-                log("installed " + patch.rawValue + " -> " + dst.path)
+        progress("Checking the patch files")
+        let sourceHashes = try validatePatchSources()
+
+        var report = InstallReport()
+        var doneTargets: [(URL, URL)] = []
+
+        func rollback() {
+            for (dst, bak) in doneTargets.reversed() where fm.fileExists(atPath: bak.path) {
+                try? Self.replace(dst: dst, with: bak)
+                progress("Rolled back " + dst.lastPathComponent + " in " + dst.deletingLastPathComponent().lastPathComponent)
             }
         }
 
-        if missingProvider(bottle) {
-            log("warning: apd12.dll (GPTK 4 D3DMetal provider) is missing from the bottle")
+        do {
+            for target in targets(bottle) {
+                let src = patches.appendingPathComponent(target.patch.rawValue)
+                let dst = target.dir.appendingPathComponent(target.patch.rawValue)
+                let bak = target.dir.appendingPathComponent(target.patch.rawValue + Self.backupSuffix)
+                    .deletingLastPathComponent()
+                    .appendingPathComponent(target.patch.rawValue + Self.backupSuffix)
+                let label = target.patch.rawValue + " (" + target.label + ")"
+
+                if !fm.fileExists(atPath: dst.path) {
+                    throw LauncherError.applyFailed("Missing " + dst.path + ". The bottle or engine is incomplete.")
+                }
+
+                let currentSHA = try Self.sha256(dst)
+                let sourceSHA = sourceHashes[target.patch] ?? ""
+                if currentSHA == sourceSHA {
+                    report.skipped.append(label)
+                    progress(label + " is already patched")
+                    continue
+                }
+
+                if !fm.fileExists(atPath: bak.path) {
+                    progress("Backing up " + label)
+                    try Self.copyPreservingPermissions(from: dst, to: bak)
+                    let backupSHA = try Self.sha256(bak)
+                    guard backupSHA == currentSHA else {
+                        throw LauncherError.applyFailed("Backup verification failed for " + dst.path)
+                    }
+                } else {
+                    let backupSHA = try Self.sha256(bak)
+                    if backupSHA == sourceSHA {
+                        report.warnings.append("The backup for " + label + " already contains the patched file; the original cannot be recovered from it.")
+                    }
+                }
+
+                progress("Installing " + label)
+                try Self.replace(dst: dst, with: src)
+                guard try Self.sha256(dst) == sourceSHA else {
+                    throw LauncherError.applyFailed("Checksum mismatch after installing " + dst.path)
+                }
+                doneTargets.append((dst, bak))
+                report.installed.append(label)
+            }
+        } catch {
+            rollback()
+            throw error
         }
 
-        try writeEnvironment(bottle: bottle, env: env, log: log)
-        log("done. start Steam in this bottle, then launch the game.")
+        progress("Writing environment")
+        switch writeEnvironment(bottle: bottle, env: env, progress: progress) {
+        case .written: report.environmentWritten = true
+        case .missingSection: report.warnings.append("cxbottle.conf has no [EnvironmentVariables] section; variables are passed at launch instead.")
+        case .noConfig: report.warnings.append("cxbottle.conf is missing; variables are passed at launch instead.")
+        }
+
+        if missingProvider(bottle) {
+            report.warnings.append("apd12.dll (GPTK 4 / D3DMetal) is missing from this bottle.")
+        }
+
+        try writeManifest(bottle: bottle, hashes: sourceHashes, progress: progress)
+        progress("Done")
+        return report
     }
 
-    func writeEnvironment(bottle: Bottle, env: [String: String], log: (String) -> Void) throws {
+    // MARK: - Restore
+
+    func uninstall(from bottle: Bottle, progress: (String) -> Void) throws -> RestoreReport {
+        let lock = try InstallLock(bottle: bottle)
+        defer { _ = lock }
+
+        let fm = FileManager.default
+        var report = RestoreReport()
+
+        for target in targets(bottle) {
+            let dst = target.dir.appendingPathComponent(target.patch.rawValue)
+            let bak = target.dir.appendingPathComponent(target.patch.rawValue + Self.backupSuffix)
+            let label = target.patch.rawValue + " (" + target.label + ")"
+
+            guard fm.fileExists(atPath: bak.path) else {
+                if fm.fileExists(atPath: dst.path) { report.failed.append(label + ": no backup") }
+                continue
+            }
+            let backupSHA = (try? Self.sha256(bak)) ?? ""
+            do {
+                progress("Restoring " + label)
+                try Self.replace(dst: dst, with: bak)
+                let restoredSHA = try Self.sha256(dst)
+                guard !backupSHA.isEmpty, restoredSHA == backupSHA else {
+                    throw LauncherError.applyFailed("Restored file does not match the backup")
+                }
+                try fm.removeItem(at: bak)
+                report.restored.append(label)
+                progress("Restored " + label)
+            } catch {
+                report.failed.append(label + ": " + error.localizedDescription)
+                progress("Could not restore " + label + ": " + error.localizedDescription)
+            }
+        }
+
+        report.environmentReverted = revertEnvironment(bottle: bottle, progress: progress)
+
+        if report.failed.isEmpty {
+            try? fm.removeItem(at: manifestURL(bottle))
+            progress("All originals restored")
+        } else {
+            throw LauncherError.restoreIncomplete(report.failed)
+        }
+        return report
+    }
+
+    // MARK: - Environment
+
+    enum EnvironmentResult {
+        case written
+        case missingSection
+        case noConfig
+    }
+
+    @discardableResult
+    func writeEnvironment(bottle: Bottle, env: [String: String], progress: (String) -> Void) -> EnvironmentResult {
         let conf = bottle.url.appendingPathComponent("cxbottle.conf")
-        guard FileManager.default.fileExists(atPath: conf.path) else {
-            log("cxbottle.conf not found; the launcher will pass the variables at runtime instead")
-            return
-        }
-        var text = try String(contentsOf: conf, encoding: .utf8)
-        let backup = conf.appendingPathExtension("bak_macintofh4")
-        if !FileManager.default.fileExists(atPath: backup.path) {
-            try? FileManager.default.copyItem(at: conf, to: backup)
-        }
+        guard var text = try? String(contentsOf: conf, encoding: .utf8) else { return .noConfig }
+        let crlf = text.contains("\r\n")
+        var lines = text.components(separatedBy: crlf ? "\r\n" : "\n")
 
-        var lines = text.components(separatedBy: "\n")
         guard let header = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[EnvironmentVariables]" }) else {
-            log("no [EnvironmentVariables] section in cxbottle.conf; runtime variables will be used instead")
-            return
+            return .missingSection
         }
 
-        var end = lines.count
-        var i = header + 1
-        while i < lines.count {
-            let t = lines[i].trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("[") { end = i; break }
-            i += 1
+        func sectionEnd() -> Int {
+            var i = header + 1
+            while i < lines.count {
+                if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("[") { return i }
+                i += 1
+            }
+            return lines.count
+        }
+
+        for key in Self.managedEnvironmentKeys where env[key] == nil {
+            var i = header + 1
+            while i < sectionEnd() {
+                if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("\"" + key + "\"") {
+                    lines.remove(at: i)
+                } else {
+                    i += 1
+                }
+            }
         }
 
         for (key, value) in env.sorted(by: { $0.key < $1.key }) {
             let entry = "\"" + key + "\" = \"" + value + "\""
+            let end = sectionEnd()
             if let existing = lines[header..<end].firstIndex(where: {
                 $0.trimmingCharacters(in: .whitespaces).hasPrefix("\"" + key + "\"")
             }) {
                 lines[existing] = entry
             } else {
                 lines.insert(entry, at: end)
-                end += 1
             }
         }
-        text = lines.joined(separator: "\n")
-        try text.write(to: conf, atomically: true, encoding: .utf8)
-        log("wrote " + String(env.count) + " environment variables to cxbottle.conf")
+
+        text = lines.joined(separator: crlf ? "\r\n" : "\n")
+        do {
+            try Self.atomicWrite(text.data(using: .utf8) ?? Data(), to: conf)
+            progress("Wrote " + String(env.count) + " environment variables")
+            return .written
+        } catch {
+            progress("Could not write cxbottle.conf: " + error.localizedDescription)
+            return .noConfig
+        }
     }
 
-    func uninstall(from bottle: Bottle, log: (String) -> Void) -> Int {
-        let fm = FileManager.default
-        var restored = 0
-        for dir in [engineDir, bottleDir(bottle)] {
-            for patch in Patch.allCases {
-                let dst = dir.appendingPathComponent(patch.rawValue)
-                let bak = dir.appendingPathComponent(patch.rawValue + ".bak_macintofh4")
-                if fm.fileExists(atPath: bak.path) {
-                    try? fm.removeItem(at: dst)
-                    if (try? fm.moveItem(at: bak, to: dst)) != nil {
-                        restored += 1
-                        log("restored " + dst.path)
-                    }
-                }
-            }
-        }
+    func revertEnvironment(bottle: Bottle, progress: (String) -> Void) -> Bool {
         let conf = bottle.url.appendingPathComponent("cxbottle.conf")
-        let bak = conf.appendingPathExtension("bak_macintofh4")
-        if fm.fileExists(atPath: bak.path) {
-            try? fm.removeItem(at: conf)
-            try? fm.moveItem(at: bak, to: conf)
-            log("restored cxbottle.conf")
+        guard var text = try? String(contentsOf: conf, encoding: .utf8) else { return false }
+        let crlf = text.contains("\r\n")
+        var lines = text.components(separatedBy: crlf ? "\r\n" : "\n")
+        guard let header = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[EnvironmentVariables]" }) else {
+            return false
         }
-        return restored
+        var end = lines.count
+        var i = header + 1
+        while i < lines.count {
+            if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("[") { end = i; break }
+            i += 1
+        }
+        var removed = 0
+        var index = header + 1
+        while index < end {
+            let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
+            if Self.managedEnvironmentKeys.contains(where: { trimmed.hasPrefix("\"" + $0 + "\"") }) {
+                lines.remove(at: index)
+                end -= 1
+                removed += 1
+            } else {
+                index += 1
+            }
+        }
+        guard removed > 0 else { return true }
+        text = lines.joined(separator: crlf ? "\r\n" : "\n")
+        do {
+            try Self.atomicWrite(text.data(using: .utf8) ?? Data(), to: conf)
+            progress("Removed " + String(removed) + " environment entries")
+            return true
+        } catch {
+            progress("Could not update cxbottle.conf: " + error.localizedDescription)
+            return false
+        }
     }
 
-    // MARK: - Helpers
+    // MARK: - Manifest
 
-    static func sha256(_ url: URL) throws -> String {
-        let data = try Data(contentsOf: url)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    func writeManifest(bottle: Bottle, hashes: [Patch: String], progress: (String) -> Void) throws {
+        var entries: [InstallManifest.Entry] = []
+        for target in targets(bottle) {
+            let dst = target.dir.appendingPathComponent(target.patch.rawValue)
+            let bak = target.dir.appendingPathComponent(target.patch.rawValue + Self.backupSuffix)
+            guard let installedSHA = try? Self.sha256(dst) else { continue }
+            let backupSHA = (try? Self.sha256(bak)) ?? ""
+            entries.append(.init(path: dst.path, backup: bak.path, installedSHA: installedSHA, backupSHA: backupSHA))
+        }
+        let manifest = InstallManifest(version: Self.version, installedAt: Date(), entries: entries)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let dir = bottle.url.appendingPathComponent(".macintofh4")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Self.atomicWrite(try encoder.encode(manifest), to: manifestURL(bottle))
+        progress("Recorded install manifest")
+    }
+
+    func manifest(_ bottle: Bottle) -> InstallManifest? {
+        guard let data = try? Data(contentsOf: manifestURL(bottle)) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(InstallManifest.self, from: data)
+    }
+
+    // MARK: - File helpers
+
+    static func copyPreservingPermissions(from src: URL, to dst: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+        try fm.copyItem(at: src, to: dst)
+        let attrs = try? fm.attributesOfItem(atPath: src.path)
+        if let permissions = attrs?[.posixPermissions] {
+            try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: dst.path)
+        }
+    }
+
+    /// Copies src over dst atomically, keeping dst permissions when it exists.
+    static func replace(dst: URL, with src: URL) throws {
+        let fm = FileManager.default
+        let dir = dst.deletingLastPathComponent()
+        let tmp = dir.appendingPathComponent(".macintofh4-" + dst.lastPathComponent + "-" + UUID().uuidString + ".tmp")
+        defer { try? fm.removeItem(at: tmp) }
+        try fm.copyItem(at: src, to: tmp)
+        if let permissions = (try? fm.attributesOfItem(atPath: dst.path))?[.posixPermissions] {
+            try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: tmp.path)
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tmp.path)
+        }
+        guard rename(tmp.path, dst.path) == 0 else {
+            throw LauncherError.applyFailed("Could not replace " + dst.path + " (" + String(cString: strerror(errno)) + ")")
+        }
+    }
+
+    static func atomicWrite(_ data: Data, to url: URL) throws {
+        let dir = url.deletingLastPathComponent()
+        let tmp = dir.appendingPathComponent(".macintofh4-" + url.lastPathComponent + "-" + UUID().uuidString + ".tmp")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try data.write(to: tmp, options: .atomic)
+        if let permissions = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions] {
+            try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: tmp.path)
+        }
+        guard rename(tmp.path, url.path) == 0 else {
+            throw LauncherError.applyFailed("Could not write " + url.path + " (" + String(cString: strerror(errno)) + ")")
+        }
     }
 }

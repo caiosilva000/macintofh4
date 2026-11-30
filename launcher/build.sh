@@ -18,6 +18,7 @@ swiftc -O -parse-as-library \
 
 cp "$HERE/Info.plist" "$APP/Contents/Info.plist"
 cp "$HERE/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$HERE/Resources/hero.jpg" "$APP/Contents/Resources/hero.jpg"
 cp "$ROOT/patches/"*.dll "$APP/Contents/Resources/patches/"
 
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true

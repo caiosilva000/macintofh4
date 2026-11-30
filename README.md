@@ -6,7 +6,8 @@ A macOS launcher and Wine patch set for **Forza Horizon 4** on Apple Silicon. It
 Steam library, installs the two patched DLLs into CrossOver and your bottle, keeps backups, and
 starts the game. There is no terminal work.
 
-Tested on an Apple M4, macOS 27.2.1, with the CrossOver 26.3 engine and GPTK 4 (D3DMetal).
+Built on an Apple M4 running macOS 27.2.1. The patches target the CrossOver 26.3 engine with
+GPTK 4 (D3DMetal).
 
 ## What it does
 
@@ -90,6 +91,32 @@ backup. It also removes the environment entries it added and leaves other bottle
 Command line fallback: [`scripts/install.sh`](scripts/install.sh) and
 [`scripts/uninstall.sh`](scripts/uninstall.sh). Manual steps:
 [`docs/install-manual.md`](docs/install-manual.md).
+
+## Troubleshooting
+
+- **The game closes during startup.** Open Patches and check both files. A kernelbase entry that
+  reads **Changed** means the engine build no longer matches the bundled patch; restore the
+  originals and use the patch build for your engine version.
+- **Black screen or a D3D12 error.** Confirm `apd12.dll` exists in the bottle and that Setup uses
+  the D3DMetal backend. The launcher warns when the provider is missing.
+- **Steam says the game is not owned.** Sign in again with the account that owns app `1293830`. If
+  your profile hides game details, add a Steam Web API key in Account; it is kept in memory only.
+- **No bottles are listed.** Install CrossOver, or use **Choose bottle** in Setup and pick the
+  folder that contains `drive_c`.
+
+## Security and privacy
+
+- Sign-in uses Steam OpenID. The launcher never sees your Steam password and stores no token.
+- The optional Steam Web API key stays in memory for the session and is never written to disk or
+  to the log.
+- No telemetry, analytics, or network calls other than Steam sign-in and the ownership check.
+- Patches are copied locally. The launcher does not download DLLs at runtime.
+
+## Contributing
+
+Bug reports are most useful with the Diagnostics report (Copy report) and the launcher log. Do not
+attach game executables, `apd12.dll`, or Steam binaries. Build and test with the commands below
+before opening a pull request.
 
 ## Build and test
 

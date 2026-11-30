@@ -16,10 +16,11 @@ final class SteamAuth: ObservableObject {
     @Published var playerName: String = ""
     @Published var ownsGame: Bool? = nil
     @Published var hint: String = ""
+    @Published var apiKey: String = ""
 
     private var listener: NWListener?
     private var port: UInt16 = 0
-    private var apiKey: String = ""
+    private var timeout: DispatchWorkItem?
     var signedIn: Bool { phase == .signedIn }
     var log: ((String) -> Void)?
 
@@ -27,6 +28,14 @@ final class SteamAuth: ObservableObject {
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         phase = .waiting
         hint = ""
+        timeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.phase == .waiting || self.phase == .verifying else { return }
+            self.stopListener()
+            self.phase = .failed("Steam sign-in timed out. Start it again when you are ready.")
+        }
+        timeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 300, execute: work)
         do {
             let l = try NWListener(using: .tcp, on: .any)
             listener = l
@@ -55,6 +64,7 @@ final class SteamAuth: ObservableObject {
     }
 
     func signOut() {
+        timeout?.cancel()
         stopListener()
         phase = .idle
         steamID = ""
@@ -113,6 +123,7 @@ final class SteamAuth: ObservableObject {
     }
 
     private func parseRequest(_ text: String) {
+        timeout?.cancel()
         guard let line = text.components(separatedBy: "\r\n").first else { return }
         let parts = line.components(separatedBy: " ")
         guard parts.count >= 2 else { return }
@@ -191,31 +202,69 @@ final class SteamAuth: ObservableObject {
 
     // MARK: - Ownership
 
+    func refreshOwnership() {
+        guard !steamID.isEmpty else { return }
+        checkOwnership(steamID: steamID)
+    }
+
+    func applyAPIKey() {
+        apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if apiKey.isEmpty {
+            hint = "Paste a key from steamcommunity.com/dev/apikey, or leave it empty to use your public profile."
+            return
+        }
+        refreshOwnership()
+    }
+
     private func checkOwnership(steamID: String) {
         if !apiKey.isEmpty {
-            let url = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key="
-                + apiKey + "&steamid=" + steamID + "&include_appinfo=0&include_played_free_games=1"
-            URLSession.shared.dataTask(with: URL(string: url)!) { [weak self] data, _, _ in
+            var req = URLRequest(url: URL(string: "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/")!)
+            req.httpMethod = "POST"
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            req.timeoutInterval = 20
+            var form = URLComponents()
+            form.queryItems = [URLQueryItem(name: "key", value: apiKey),
+                               URLQueryItem(name: "steamid", value: steamID),
+                               URLQueryItem(name: "include_appinfo", value: "0"),
+                               URLQueryItem(name: "include_played_free_games", value: "1")]
+            req.httpBody = form.percentEncodedQuery?.data(using: .utf8)
+            URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
                 guard let self else { return }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 var owns: Bool? = nil
                 if let data,
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let response = obj["response"] as? [String: Any],
-                   let games = response["games"] as? [[String: Any]] {
+                   let responseObject = obj["response"] as? [String: Any],
+                   let games = responseObject["games"] as? [[String: Any]] {
                     owns = games.contains { ($0["appid"] as? Int) == 1293830 }
                 }
                 DispatchQueue.main.async {
                     self.ownsGame = owns
-                    self.hint = owns == false ? "This account does not own Forza Horizon 4 (1293830)." : ""
-                    if owns == nil { self.hint = "Could not read your game list; check the API key." }
+                    if owns == false {
+                        self.hint = "This account does not own Forza Horizon 4 (1293830)."
+                    } else if owns == nil {
+                        if status == 401 || status == 403 {
+                            self.hint = "Steam rejected the API key. Create a new one at steamcommunity.com/dev/apikey."
+                        } else if error != nil {
+                            self.hint = "Could not reach Steam. Check the connection and try again."
+                        } else {
+                            self.hint = "Steam returned no game list. The key may belong to another account."
+                        }
+                    } else {
+                        self.hint = ""
+                    }
                 }
             }.resume()
             return
         }
 
         let url = "https://steamcommunity.com/profiles/" + steamID + "/games?tab=all&xml=1"
-        URLSession.shared.dataTask(with: URL(string: url)!) { [weak self] data, _, _ in
+        var req = URLRequest(url: URL(string: url)!)
+
+        req.timeoutInterval = 20
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             guard let self else { return }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let text = String(data: data ?? Data(), encoding: .utf8) ?? ""
             let owns = text.contains("<appID>1293830</appID>")
             let name = Self.name(from: text)
@@ -223,7 +272,15 @@ final class SteamAuth: ObservableObject {
                 self.ownsGame = owns
                 if !name.isEmpty { self.playerName = name }
                 if !owns {
-                    self.hint = "Forza Horizon 4 was not found in your public library. Make your profile game details public, or paste a Steam Web API key."
+                    if status != 200 || error != nil {
+                        self.hint = "Steam did not return your profile. Check the connection and try again."
+                    } else if text.contains("<privacyState>private</privacyState>") || text.contains("<privacyState>friendsonly</privacyState>") {
+                        self.hint = "Your Steam profile is private. Set game details to public, or paste a Steam Web API key."
+                    } else {
+                        self.hint = "Forza Horizon 4 was not found in your public library. Make your profile game details public, or paste a Steam Web API key."
+                    }
+                } else {
+                    self.hint = ""
                 }
             }
         }.resume()

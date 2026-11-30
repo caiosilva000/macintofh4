@@ -33,7 +33,7 @@ enum Diagnostics {
         let v = ProcessInfo.processInfo.operatingSystemVersion
         let macOK = v.majorVersion >= 13
         checks.append(Check(name: "macOS",
-                            detail: String(v.majorVersion) + "." + String(v.minorVersion) + " (13 or newer)",
+                            detail: String(v.majorVersion) + "." + String(v.minorVersion) + "." + String(v.patchVersion),
                             state: macOK ? .ok : .fail))
 
         if let cx = crossOver {
@@ -64,13 +64,14 @@ enum Diagnostics {
             checks.append(Check(name: "Forza Horizon 4", detail: "ForzaHorizon4.exe not found in this bottle", state: .fail))
         }
 
-        let steam = bottle.url.appendingPathComponent("drive_c/Program Files (x86)/Steam/steam.exe")
-        checks.append(Check(name: "Steam",
-                            detail: fm.fileExists(atPath: steam.path) ? "Installed in the bottle" : "steam.exe not found",
-                            state: fm.fileExists(atPath: steam.path) ? .ok : .warn))
+        if let steam = GameRunner.steamBinary(in: bottle) {
+            checks.append(Check(name: "Steam", detail: "Found at " + steam.path, state: .ok))
+        } else {
+            checks.append(Check(name: "Steam", detail: "steam.exe not found in this bottle", state: .warn))
+        }
 
         checks.append(Check(name: "Patches",
-                            detail: installed ? "kernelbase.dll and d3d12.dll patched" : "Not installed",
+                            detail: installed ? "kernelbase.dll and d3d12.dll installed" : "Not installed",
                             state: installed ? .ok : .warn))
 
         if settings.backend == .d3dmetal && !fm.fileExists(atPath: provider.path) {

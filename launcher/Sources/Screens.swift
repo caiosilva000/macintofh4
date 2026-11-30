@@ -1,58 +1,56 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Shared bits
+// MARK: - Page scaffolding
 
-struct PageHead: View {
-    let title: String
-    let subtitle: String
-    var trailing: AnyView? = nil
+struct PageHeader: View {
+    let tab: Tab
+    var actions: AnyView? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 24, weight: .bold)).foregroundStyle(Theme.text)
-                Text(subtitle).font(.system(size: 12)).foregroundStyle(Theme.subtext)
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(tab.title)
+                    .font(.system(size: 25, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                Text(tab.kicker)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.faint)
             }
-            Spacer()
-            if let trailing { trailing }
+            Spacer(minLength: 12)
+            if let actions { actions }
         }
+        .padding(.horizontal, 30)
+        .padding(.top, 24)
+        .padding(.bottom, 18)
     }
 }
 
-struct SectionLabel: View {
-    let text: String
-    var body: some View {
-        Text(text.uppercased())
-            .font(.system(size: 9, weight: .bold))
-            .tracking(1.5)
-            .foregroundStyle(Theme.faint)
-    }
-}
-
-struct StateDot: View {
+struct StateText: View {
     let state: Check.State
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 6, height: 6)
-            .shadow(color: color.opacity(0.7), radius: 4)
+    var compact = false
+
+    var label: String {
+        switch state {
+        case .ok: return "OK"
+        case .warn: return compact ? "Check" : "Needs a look"
+        case .fail: return "Action needed"
+        }
     }
 
     var color: Color {
         switch state {
         case .ok: return Theme.green
-        case .warn: return Theme.amber
-        case .fail: return Theme.accent2
+        case .warn: return Theme.gold
+        case .fail: return Theme.red
         }
     }
-}
 
-struct PlayGlyph: View {
     var body: some View {
-        Image(systemName: "triangles.fill")
-            .font(.system(size: 11, weight: .black))
-            .rotationEffect(.degrees(90))
+        HStack(spacing: 6) {
+            StateDot(state: state)
+            Text(label).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(color)
+        }
     }
 }
 
@@ -60,466 +58,598 @@ struct PlayGlyph: View {
 
 struct HomeView: View {
     @EnvironmentObject var model: AppModel
-    @Local private var consoleOpen = true
-
-    private enum Step {
-        case crossover, bottle, account, patches, play, running
-    }
-
-    private var step: Step {
-        if model.runner.running { return .running }
-        if model.crossOver == nil { return .crossover }
-        if model.selection.isEmpty { return .bottle }
-        if !model.auth.signedIn { return .account }
-        if !model.installed { return .patches }
-        return .play
-    }
+    @Binding var tab: Tab
 
     var body: some View {
         VStack(spacing: 0) {
-            hero
-            strip
-            bottom
-        }
-    }
+            PageHeader(tab: .home, actions: AnyView(HStack(spacing: 7) {
+                Button("Reveal bottle") { model.openBottleFolder() }
+                    .buttonStyle(GhostButtonStyle())
+                    .disabled(model.selectedBottle == nil)
+                Button("Refresh") { model.refresh() }
+                    .buttonStyle(GhostButtonStyle())
+            }))
 
-    private var hero: some View {
-        ZStack(alignment: .bottom) {
-            HorizonArt(season: model.season)
-                .id(model.season)
-                .transition(.opacity)
-
-            VStack {
-                HStack(spacing: 8) {
-                    Spacer()
-                    if model.crossOver != nil {
-                        Chip(text: "CROSSOVER READY", color: Theme.green, icon: "checkmark")
-                    } else {
-                        Link(destination: URL(string: "https://www.codeweavers.com/crossover/download")!) {
-                            Chip(text: "CROSSOVER MISSING", color: Theme.amber, icon: "exclamationmark")
-                        }.buttonStyle(.plain)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    HeroCard(tab: $tab)
+                    ReadinessStrip()
+                    if !model.ready {
+                        FirstRun(tab: $tab)
                     }
-                    Chip(text: model.season.title.uppercased(), color: Theme.accent, icon: model.season.icon)
+                    ActivityPanel(log: model.log, model: model)
                 }
-                .padding(.top, 26)
-                .padding(.trailing, 22)
-                Spacer()
+                .padding(.horizontal, 30)
+                .padding(.bottom, 26)
             }
-
-            HStack(alignment: .bottom, spacing: 18) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("THE FESTIVAL IS LIVE")
-                        .font(.system(size: 9.5, weight: .heavy)).tracking(3.4)
-                        .foregroundStyle(Theme.accent)
-                    Text("MACINTOFH4")
-                        .font(.system(size: 48, weight: .black, design: .rounded))
-                        .tracking(0.2)
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.6), radius: 20, y: 6)
-                    Text("Forza Horizon 4 · Apple Silicon · CrossOver + D3DMetal")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-                Spacer(minLength: 12)
-                VStack(alignment: .trailing, spacing: 12) {
-                    seasonPicker
-                    playButton
-                }
-            }
-            .padding(.horizontal, 26)
-            .padding(.bottom, 22)
-        }
-        .frame(height: 380)
-        .overlay(alignment: .bottom) {
-            LinearGradient(colors: [.clear, Theme.bg], startPoint: .top, endPoint: .bottom)
-                .frame(height: 46)
-                .allowsHitTesting(false)
-        }
-    }
-
-    private var seasonPicker: some View {
-        HStack(spacing: 4) {
-            ForEach(Season.allCases) { season in
-                Button(action: { model.setSeason(season) }) {
-                    Image(systemName: season.icon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(model.season == season ? .white : .white.opacity(0.5))
-                        .frame(width: 24, height: 24)
-                        .background(
-                            model.season == season
-                            ? AnyShapeStyle(Theme.accent)
-                            : AnyShapeStyle(Color.black.opacity(0.3)),
-                            in: Circle()
-                        )
-                }
-                .buttonStyle(.plain)
-                .help(season.title)
-            }
-        }
-        .padding(4)
-        .background(Color.black.opacity(0.3), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.10)))
-    }
-
-    private var playLabel: String {
-        switch step {
-        case .crossover: return "GET CROSSOVER"
-        case .bottle: return "CHOOSE BOTTLE"
-        case .account: return "SIGN IN"
-        case .patches: return "INSTALL PATCHES"
-        case .play: return "PLAY"
-        case .running: return "RUNNING"
-        }
-    }
-
-    private var playCaption: String {
-        switch step {
-        case .crossover: return "CrossOver 26.3 · GPTK 4"
-        case .bottle: return "Pick the folder with drive_c"
-        case .account: return "Verify Steam ownership"
-        case .patches: return "Copy the two libraries"
-        case .play, .running: return "Forza Horizon 4"
-        }
-    }
-
-    private var playButton: some View {
-        Button(action: activate) {
-            HStack(spacing: 12) {
-                PlayGlyph()
-                    .frame(width: 34, height: 34)
-                    .background(Color.black.opacity(0.22), in: Circle())
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(playLabel)
-                        .font(.system(size: 14, weight: .heavy)).tracking(1.5)
-                    Text(playCaption)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.72))
-                }
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .padding(.leading, 4)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .frame(height: 54)
-            .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.26), lineWidth: 1)
-            )
-            .shadow(color: Theme.accent.opacity(0.42), radius: 22, y: 8)
-        }
-        .buttonStyle(.plain)
-        .disabled(model.runner.stage != .idle)
-        .opacity(model.runner.stage != .idle ? 0.5 : 1)
-    }
-
-    private func activate() {
-        switch step {
-        case .crossover:
-            if let url = URL(string: "https://www.codeweavers.com/crossover/download") {
-                NSWorkspace.shared.open(url)
-            }
-        case .bottle:
-            model.chooseBottle()
-        case .account:
-            model.requestedTab = .account
-        case .patches:
-            model.requestedTab = .patches
-        case .play, .running:
-            model.play()
-        }
-    }
-
-    private var strip: some View {
-        HStack(spacing: 0) {
-            stripItem(
-                label: "STEAM",
-                value: model.auth.signedIn ? (model.auth.playerName.isEmpty ? "Signed in" : model.auth.playerName) : "Not signed in",
-                detail: model.auth.signedIn
-                    ? (model.auth.ownsGame == true ? "Owns Forza Horizon 4" : (model.auth.ownsGame == false ? "Game not in library" : "Checking library"))
-                    : "Sign in to verify ownership",
-                state: model.auth.signedIn ? (model.auth.ownsGame == false ? .warn : .ok) : .warn,
-                action: model.auth.signedIn ? "Sign out" : "Sign in"
-            ) {
-                if model.auth.signedIn { model.auth.signOut() } else { model.auth.signIn(apiKey: model.apiKey) }
-            }
-
-            divider
-
-            stripItem(
-                label: "PATCHES",
-                value: model.installed ? "Installed" : "Not installed",
-                detail: model.selectedBottle.map { $0.name } ?? "No bottle selected",
-                state: model.installed ? .ok : .warn,
-                action: model.installed ? "Remove" : "Install"
-            ) {
-                if model.installed { model.uninstall() } else { model.install() }
-            }
-
-            divider
-
-            stripItem(
-                label: "COMPATIBILITY",
-                value: statusLabel,
-                detail: firstIssue,
-                state: model.worstState,
-                action: "Copy"
-            ) {
-                model.copyReport()
-            }
-        }
-        .frame(height: 86)
-        .background(Color.black.opacity(0.18))
-        .overlay(alignment: .top) { Rectangle().fill(Theme.stroke).frame(height: 1) }
-    }
-
-    private var divider: some View {
-        Rectangle().fill(Theme.stroke).frame(width: 1).padding(.vertical, 18)
-    }
-
-    private func stripItem(label: String,
-                           value: String,
-                           detail: String,
-                           state: Check.State,
-                           action: String,
-                           run: @escaping () -> Void) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            StateDot(state: state)
-            VStack(alignment: .leading, spacing: 3) {
-                SectionLabel(text: label)
-                Text(value).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
-                Text(detail).font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            Button(action: run) {
-                Text(action).font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Theme.subtext)
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
-                    .background(Color.white.opacity(0.05), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Theme.stroke))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 18)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var statusLabel: String {
-        switch model.worstState {
-        case .ok: return "Ready to play"
-        case .warn: return "Needs attention"
-        case .fail: return "Blocked"
-        }
-    }
-
-    private var firstIssue: String {
-        if let first = model.checks.first(where: { $0.state == .fail }) { return first.name }
-        if let first = model.checks.first(where: { $0.state == .warn }) { return first.name }
-        return "All checks passed"
-    }
-
-    private var bottom: some View {
-        HStack(spacing: 0) {
-            console
-            Rectangle().fill(Theme.stroke).frame(width: 1)
-            firstRun
-        }
-        .frame(maxHeight: .infinity)
-    }
-
-    private var console: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(Theme.faint)
-                    .rotationEffect(.degrees(consoleOpen ? 90 : 0))
-                Text("CONSOLE").font(.system(size: 9, weight: .bold)).tracking(1.5).foregroundStyle(Theme.faint)
-                Text(String(model.log.lines.count) + " lines")
-                    .font(.system(size: 9, design: .monospaced)).foregroundStyle(Theme.faint.opacity(0.55))
-                Spacer()
-                Button("Clear") { model.log.clear() }.buttonStyle(GhostButtonStyle())
-            }
-            .padding(.horizontal, 18)
-            .frame(height: 42)
-            .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { consoleOpen.toggle() } }
-
-            if consoleOpen {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(Array(model.log.lines.enumerated()), id: \.offset) { item in
-                                Text(item.element)
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(Theme.faint)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            Color.clear.frame(height: 1).id("bottom")
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 12)
-                    }
-                    .onChange(of: model.log.lines.count) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .frame(maxHeight: .infinity)
-            } else {
-                Spacer(minLength: 0)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.16))
-    }
-
-    private var firstRun: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            SectionLabel(text: "First run")
-            stepRow(1, "Sign in with Steam", done: model.auth.signedIn)
-            stepRow(2, "Install the patches", done: model.installed)
-            stepRow(3, "Press play", done: model.runner.running)
-
-            Spacer(minLength: 6)
-
-            VStack(alignment: .leading, spacing: 4) {
-                SectionLabel(text: "Bottle")
-                Text(model.selectedBottle.map { $0.name } ?? "None selected")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(Theme.subtext)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                SectionLabel(text: "Engine")
-                Text(model.installPath.map { ($0 as NSString).lastPathComponent } ?? "CrossOver not found")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(Theme.subtext)
-                    .lineLimit(1)
-            }
-        }
-        .padding(18)
-        .frame(width: 300, alignment: .leading)
-        .frame(maxHeight: .infinity, alignment: .top)
-    }
-
-    private func stepRow(_ number: Int, _ text: String, done: Bool) -> some View {
-        HStack(spacing: 9) {
-            ZStack {
-                Circle()
-                    .fill(done ? Theme.green.opacity(0.16) : Color.white.opacity(0.05))
-                    .frame(width: 18, height: 18)
-                if done {
-                    Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.green)
-                } else {
-                    Text(String(number)).font(.system(size: 8.5, weight: .bold)).foregroundStyle(Theme.faint)
-                }
-            }
-            Text(text).font(.system(size: 11)).foregroundStyle(done ? Theme.subtext : Theme.text)
-            Spacer()
         }
     }
 }
+
+struct HeroCard: View {
+    @EnvironmentObject var model: AppModel
+    @Binding var tab: Tab
+
+    private var patched: Int { model.statuses.filter { $0.state == .patched }.count }
+
+    private var statusLine: String {
+        if model.runner.isBusy { return model.runner.stage.title }
+        if model.busy { return model.progressLabel }
+        if model.crossOver == nil { return "CrossOver is not installed in /Applications" }
+        if model.selectedBottle == nil { return "No CrossOver bottle with a Windows prefix was found" }
+        if !model.installed { return String(patched) + " of 4 compatibility files installed" }
+        if model.providerMissing { return "D3DMetal provider (apd12.dll) is missing from this bottle" }
+        if !model.auth.signedIn { return "Patches are in place. Sign in with Steam before launch." }
+        if model.auth.ownsGame == false { return "This Steam account does not own Forza Horizon 4" }
+        if model.auth.ownsGame == nil { return "Steam is connected; ownership is not confirmed yet" }
+        return "Patched, verified and ready on " + (model.selectedBottle?.name ?? "this bottle")
+    }
+
+    private var cta: (title: String, enabled: Bool, action: () -> Void) {
+        if model.busy { return (model.progressLabel, false, {}) }
+        if model.crossOver == nil {
+            return ("Install CrossOver", true, {
+                NSWorkspace.shared.open(URL(string: "https://www.codeweavers.com/crossover")!)
+            })
+        }
+        if model.selectedBottle == nil {
+            return ("Choose a bottle", true, { model.chooseBottle() })
+        }
+        if !model.installed {
+            return ("Install patches", true, { model.installPatches() })
+        }
+        if model.providerMissing {
+            return ("Check graphics", true, { tab = .diagnostics })
+        }
+        if !model.auth.signedIn || model.auth.ownsGame != true {
+            return ("Sign in to Steam", true, { tab = .account })
+        }
+        return ("Play", true, { model.play() })
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            HeroBanner(height: 300)
+
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0.35),
+                .init(color: Theme.bg.opacity(0.55), location: 0.72),
+                .init(color: Theme.bg.opacity(0.94), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Forza Horizon 4")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(Theme.text)
+                    .shadow(color: .black.opacity(0.4), radius: 10, y: 2)
+                HStack(spacing: 7) {
+                    StateDot(state: model.ready ? .ok : .warn, size: 5)
+                    Text(statusLine)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text.opacity(0.8))
+                        .lineLimit(1)
+                }
+            }
+            .padding(20)
+            .allowsHitTesting(false)
+
+            HStack(alignment: .bottom) {
+                Spacer()
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button(action: cta.action) {
+                        HStack(spacing: 8) {
+                            PlayGlyph()
+                            Text(cta.title)
+                        }
+                    }
+                    .buttonStyle(DriveButtonStyle(height: 42))
+                    .disabled(!cta.enabled)
+                    .opacity(cta.enabled ? 1 : 0.5)
+                    .keyboardShortcut(.return, modifiers: .command)
+
+                    if model.ready {
+                        Text("⌘↩ to play")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(Theme.text.opacity(0.5))
+                    }
+                }
+            }
+            .padding(20)
+
+            if model.busy {
+                VStack {
+                    Spacer()
+                    ProgressBar(value: model.progressValue)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+            }
+        }
+        .frame(height: 300)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 1))
+    }
+}
+
+struct PlayGlyph: View {
+    var body: some View {
+        Image(systemName: "play.fill")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(Theme.bg)
+    }
+}
+
+struct ProgressBar: View {
+    var value: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.10))
+                Capsule()
+                    .fill(Theme.brandGradient)
+                    .frame(width: max(6, geo.size.width * CGFloat(min(max(value, 0), 1))))
+                    .animation(.easeOut(duration: 0.3), value: value)
+            }
+        }
+        .frame(height: 3)
+    }
+}
+
+struct ReadinessStrip: View {
+    @EnvironmentObject var model: AppModel
+
+    private var patched: Int { model.statuses.filter { $0.state == .patched }.count }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            cell(label: "Patches",
+                 value: model.statuses.isEmpty ? "—" : String(patched) + " / 4",
+                 state: model.installed ? .ok : (patched > 0 ? .warn : .fail))
+            separator
+            cell(label: "Bottle",
+                 value: model.selectedBottle?.name ?? "None",
+                 state: model.selectedBottle == nil ? .fail : .ok)
+            separator
+            cell(label: "Graphics",
+                 value: model.settings.backend == .d3dmetal ? "D3DMetal" : "WineD3D",
+                 state: (model.providerMissing || model.crossOver == nil) ? .warn : .ok)
+            separator
+            cell(label: "Steam",
+                 value: model.auth.signedIn ? (model.auth.ownsGame == true ? "Owned" : "Unverified") : "Signed out",
+                 state: model.auth.ownsGame == true ? .ok : (model.auth.signedIn ? .warn : .warn))
+        }
+        .padding(.vertical, 14)
+        .overlay(alignment: .top) { Hairline() }
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private var separator: some View {
+        Rectangle().fill(Theme.hairline).frame(width: 1, height: 30)
+    }
+
+    private func cell(label: String, value: String, state: Check.State) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            SectionLabel(text: label)
+            HStack(spacing: 7) {
+                StateDot(state: state, size: 5)
+                Text(value)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 2)
+    }
+}
+
+struct FirstRun: View {
+    @EnvironmentObject var model: AppModel
+    @Binding var tab: Tab
+
+    private var steps: [(String, String, Bool, String?, (() -> Void)?)] {
+        [
+            ("CrossOver",
+             model.crossOver == nil ? "CrossOver 26.3 is not installed. Install it, then reopen this launcher." : "Found at " + (model.crossOver?.lastPathComponent ?? ""),
+             model.crossOver != nil,
+             model.crossOver == nil ? "Download" : nil,
+             model.crossOver == nil ? { NSWorkspace.shared.open(URL(string: "https://www.codeweavers.com/crossover")!) } : nil),
+            ("Bottle",
+             model.selectedBottle == nil ? "Pick the bottle that holds Steam and Forza Horizon 4." : model.selectedBottle!.name + " is selected.",
+             model.selectedBottle != nil,
+             model.selectedBottle == nil ? "Choose" : nil,
+             model.selectedBottle == nil ? { model.chooseBottle() } : nil),
+            ("Patches",
+             model.installed ? "All four files are patched." : "Copies the patched kernelbase.dll and d3d12.dll into the engine and this bottle.",
+             model.installed,
+             model.installed ? nil : "Install",
+             model.installed ? nil : { model.installPatches() }),
+            ("Steam sign-in",
+             model.auth.ownsGame == true ? "Forza Horizon 4 is in this account." : "Sign in so the launcher can confirm you own the game.",
+             model.auth.ownsGame == true,
+             model.auth.ownsGame == true ? nil : "Open account",
+             model.auth.ownsGame == true ? nil : { tab = .account })
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                SectionLabel(text: "First run")
+                Spacer()
+                Text("4 steps")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.faint)
+            }
+            .padding(.bottom, 8)
+
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                HStack(alignment: .top, spacing: 13) {
+                    ZStack {
+                        Circle()
+                            .fill(step.2 ? Theme.purple.opacity(0.9) : Color.white.opacity(0.04))
+                            .frame(width: 22, height: 22)
+                        if step.2 {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Theme.bg)
+                        } else {
+                            Text(String(index + 1))
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Theme.faint)
+                        }
+                    }
+                    .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(step.0)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                        Text(step.1)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 10)
+                    if let title = step.3, let action = step.4 {
+                        Button(title, action: action)
+                            .buttonStyle(QuietButtonStyle(height: 26))
+                            .disabled(model.selectedBottle == nil && title == "Install")
+                    } else {
+                        StateText(state: step.2 ? .ok : .warn)
+                    }
+                }
+                .padding(.vertical, 11)
+                if index < steps.count - 1 { Hairline() }
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
+// MARK: - Activity
+
+struct ActivityPanel: View {
+    @ObservedObject var log: LogStore
+    @ObservedObject var model: AppModel
+
+    private var recent: [String] { Array(log.lines.suffix(6)) }
+
+    private func color(for line: String) -> Color {
+        if line.contains("failed") || line.contains("error") || line.contains("Could not") { return Theme.red }
+        if line.contains("install") || line.contains("Restored") || line.contains("patched") { return Theme.cyan }
+        return Theme.secondary
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                SectionLabel(text: "Activity")
+                Spacer()
+                Button("Copy report") { model.copyReport() }.buttonStyle(LinkButtonStyle())
+                Text("·").foregroundStyle(Theme.faint)
+                Button("Clear") { log.clear() }.buttonStyle(LinkButtonStyle())
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                if recent.isEmpty {
+                    Text("No activity yet.")
+                        .font(Theme.mono)
+                        .foregroundStyle(Theme.faint)
+                } else {
+                    ForEach(Array(recent.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(Theme.mono)
+                            .foregroundStyle(color(for: line))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Theme.bg.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        }
+    }
+}
+
 // MARK: - Account
 
 struct AccountView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            PageHead(title: "Steam account",
-                     subtitle: "Ownership is verified against your public Steam library.")
-            card
-            Spacer()
-        }
-        .padding(26)
-    }
-
-    private var card: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle().fill(Theme.accentGradient).frame(width: 52, height: 52)
-                    Text(initials).font(.system(size: 19, weight: .bold)).foregroundStyle(.white)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.auth.signedIn ? (model.auth.playerName.isEmpty ? "Signed in" : model.auth.playerName) : "Not signed in")
-                        .font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.text)
-                    Text(model.auth.signedIn ? model.auth.steamID : "Steam OpenID · no password shared")
-                        .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.faint)
-                }
-                Spacer()
-                if model.auth.signedIn, let owns = model.auth.ownsGame {
-                    Chip(text: owns ? "OWNS FH4" : "NOT IN LIBRARY",
-                         color: owns ? Theme.green : Theme.amber,
-                         icon: owns ? "checkmark" : "exclamationmark")
-                }
-            }
-
-            Divider().overlay(Theme.stroke)
-
-            if model.auth.signedIn {
-                VStack(alignment: .leading, spacing: 10) {
-                    row("App ID", "1293830")
-                    row("Ownership", model.auth.ownsGame.map { $0 ? "confirmed" : "not found" } ?? "checking")
-                    row("Profile", "steamcommunity.com/profiles/" + model.auth.steamID)
-                    if !model.auth.hint.isEmpty {
-                        Text(model.auth.hint).font(.system(size: 11)).foregroundStyle(Theme.amber)
-                    }
-                }
-                HStack {
+        VStack(spacing: 0) {
+            PageHeader(tab: .account, actions: AnyView(HStack(spacing: 7) {
+                if model.auth.signedIn {
                     Button("Sign out") { model.auth.signOut() }.buttonStyle(GhostButtonStyle())
-                    Spacer()
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Sign in through Steam to confirm the account owns Forza Horizon 4. The launcher only stores your SteamID and display name locally.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.subtext)
-                        .fixedSize(horizontal: false, vertical: true)
-                    TextField("Steam Web API key (optional, for private libraries)", text: $model.apiKey)
-                        .textFieldStyle(.plain)
+            }))
+
+            ScrollView(showsIndicators: false) {
+                HStack(alignment: .top, spacing: 22) {
+                    SignInColumn()
+                    OwnershipColumn()
+                }
+                .padding(.horizontal, 30)
+                .padding(.bottom, 26)
+            }
+        }
+    }
+}
+
+private struct SignInColumn: View {
+    @EnvironmentObject var model: AppModel
+
+    @ViewBuilder
+    private func waiting(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 9) {
+                ProgressView().controlSize(.small).tint(Theme.cyan)
+                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+            }
+            Text(detail)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Cancel") { model.auth.signOut() }.buttonStyle(QuietButtonStyle(height: 28))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SectionLabel(text: "Steam")
+            Text("Sign in to confirm ownership")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(Theme.text)
+            Text("The launcher opens Steam in your browser, waits for the callback and reads your game list. It talks to Steam and nothing else. Your API key stays on this Mac.")
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 420, alignment: .leading)
+
+            switch model.auth.phase {
+            case .idle:
+                Button {
+                    model.auth.signIn(apiKey: model.auth.apiKey)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "person.badge.key")
+                        Text("Sign in with Steam")
+                    }
+                }
+                .buttonStyle(DriveButtonStyle(height: 40))
+
+                if !model.auth.hint.isEmpty {
+                    Text(model.auth.hint)
                         .font(.system(size: 11.5))
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
-                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.stroke))
-                        .tint(Theme.accent)
-                    HStack(spacing: 10) {
-                        Button(action: { model.auth.signIn(apiKey: model.apiKey) }) {
-                            Label("Sign in with Steam", systemImage: "arrow.up.right")
-                        }
-                        .buttonStyle(GradientButtonStyle(height: 36))
-                        if model.auth.phase == .waiting || model.auth.phase == .verifying {
-                            ProgressView().controlSize(.small)
-                            Text(model.auth.phase == .waiting ? "Waiting for the browser…" : "Verifying…")
-                                .font(.system(size: 11)).foregroundStyle(Theme.subtext)
-                        }
-                    }
-                    if case .failed(let message) = model.auth.phase {
-                        Text(message).font(.system(size: 11)).foregroundStyle(Theme.accent2)
-                    }
+                        .foregroundStyle(Theme.gold)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+            case .waiting:
+                waiting("Waiting for Steam", "Finish signing in in your browser. This window updates by itself.")
+
+            case .verifying:
+                waiting("Verifying with Steam", "Checking the OpenID response and your library.")
+
+            case .signedIn:
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(Theme.green)
+                    Text("Steam account connected")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                }
+                Text("Signed in as " + (model.auth.playerName.isEmpty ? model.auth.steamID : model.auth.playerName) + ".")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondary)
+                Button("Check ownership again") { model.auth.refreshOwnership() }
+                    .buttonStyle(QuietButtonStyle(height: 28))
+
+            case .failed(let message):
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.gold)
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.gold)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Try again") {
+                    model.auth.signIn(apiKey: model.auth.apiKey)
+                }
+                .buttonStyle(QuietButtonStyle(height: 30))
+            }
+
+            Hairline().padding(.top, 2)
+
+            HStack(spacing: 20) {
+                bullet("key.fill", "Steam OpenID only")
+                bullet("lock.fill", "Key stays local")
+                bullet("waveform.path.ecg", "No ownership bypass")
+            }
+
+            Hairline().padding(.top, 4)
+
+            VStack(alignment: .leading, spacing: 10) {
+                SectionLabel(text: "How it works")
+                flowRow("1", "Your browser opens Steam's own sign-in page.")
+                flowRow("2", "Steam redirects to a one-shot localhost listener.")
+                flowRow("3", "The launcher checks the signed response and reads your public game list, or the Web API when your profile is private.")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func bullet(_ icon: String, _ text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 9)).foregroundStyle(Theme.faint)
+            Text(text).font(.system(size: 10.5)).foregroundStyle(Theme.faint)
+        }
+    }
+
+    private func flowRow(_ number: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Text(number)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Theme.cyan)
+                .frame(width: 16, height: 16)
+                .background(Theme.cyan.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct OwnershipColumn: View {
+    @EnvironmentObject var model: AppModel
+    @Local private var showKey = false
+
+    private var owns: Bool? { model.auth.ownsGame }
+
+    private var statusLabel: String {
+        if owns == true { return "Forza Horizon 4 owned" }
+        if owns == false { return "Not in this library" }
+        return model.auth.signedIn ? "Not checked yet" : "Sign-in required"
+    }
+
+    private var statusColor: Color {
+        if owns == true { return Theme.green }
+        if owns == false { return Theme.red }
+        return Theme.faint
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionLabel(text: "Ownership")
+
+            HStack(spacing: 11) {
+                ZStack {
+                    Circle().fill(Theme.purple.opacity(0.18))
+                    Text(initials)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Theme.purple)
+                }
+                .frame(width: 36, height: 36)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.auth.playerName.isEmpty ? "Steam account" : model.auth.playerName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                    Text(model.auth.steamID.isEmpty ? "Not connected" : model.auth.steamID)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(Theme.faint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            HStack(spacing: 7) {
+                Circle().fill(statusColor).frame(width: 6, height: 6)
+                Text(statusLabel)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(owns == true ? Theme.text : Theme.secondary)
+            }
+
+            if !model.auth.hint.isEmpty {
+                Text(model.auth.hint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.gold)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Hairline()
+
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { showKey.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: showKey ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                    Text("Steam Web API key")
+                        .font(.system(size: 11.5, weight: .medium))
+                    Spacer()
+                    Text("optional").font(.system(size: 10)).foregroundStyle(Theme.faint)
+                }
+                .foregroundStyle(Theme.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showKey {
+                Text("Only needed when your profile game details are private. Create one at steamcommunity.com/dev/apikey.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextFieldBox(placeholder: "Paste API key", text: Binding(
+                    get: { model.auth.apiKey },
+                    set: { model.auth.apiKey = $0 }), secure: true)
+                HStack(spacing: 8) {
+                    Button("Use key") { model.auth.applyAPIKey() }
+                        .buttonStyle(QuietButtonStyle(height: 26, selected: true))
+                    Button("Clear") { model.auth.apiKey = "" }
+                        .buttonStyle(QuietButtonStyle(height: 26))
                 }
             }
         }
-        .padding(22)
-        .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke))
-    }
-
-    private func row(_ key: String, _ value: String) -> some View {
-        HStack {
-            Text(key).font(.system(size: 11.5)).foregroundStyle(Theme.faint).frame(width: 90, alignment: .leading)
-            Text(value).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.subtext)
-                .textSelection(.enabled)
-            Spacer()
-        }
+        .padding(18)
+        .frame(width: 306, alignment: .leading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 
     private var initials: String {
-        let letters = model.auth.playerName.prefix(2)
-        return letters.isEmpty ? "FH" : String(letters).uppercased()
+        let name = model.auth.playerName
+        let parts = name.split(separator: " ")
+        if parts.count >= 2 { return String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased() }
+        if let first = name.first { return String(first).uppercased() }
+        return "ST"
     }
 }
 
@@ -528,405 +658,798 @@ struct AccountView: View {
 struct PatchesView: View {
     @EnvironmentObject var model: AppModel
 
+    private var patched: Int { model.statuses.filter { $0.state == .patched }.count }
+
+    private var summary: String {
+        if model.statuses.isEmpty { return "Select a bottle to see its compatibility files." }
+        if model.installed { return "All four files are patched and verified." }
+        if patched == 0 { return "Original files in place. Nothing has been modified." }
+        return String(patched) + " of 4 files patched. The rest are original or changed."
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            PageHead(title: "Patches",
-                     subtitle: "Two libraries carry the launch fix. Install copies them into the engine and the bottle.",
-                     trailing: AnyView(
-                        Chip(text: model.installed ? "INSTALLED" : "NOT INSTALLED",
-                             color: model.installed ? Theme.green : Theme.faint,
-                             icon: model.installed ? "checkmark" : nil)
-                     ))
-
-            bottleCard
-            filesCard
-            envCard
-            Spacer(minLength: 0)
-        }
-        .padding(26)
-    }
-
-    private var bottleCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(text: "Bottle")
-            HStack(spacing: 10) {
-                if model.bottles.isEmpty {
-                    Text(model.crossOver == nil ? "CrossOver was not found in /Applications." : "No bottles found in CrossOver.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.faint)
-                } else {
-                    Picker("", selection: $model.selection) {
-                        ForEach(model.bottles) { bottle in
-                            Text(bottle.name + (bottle.hasGame ? "  ·  Forza Horizon 4" : "")).tag(bottle.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 300)
-                    .onChange(of: model.selection) { _ in model.updateInstalled() }
+        VStack(spacing: 0) {
+            PageHeader(tab: .patches, actions: AnyView(HStack(spacing: 7) {
+                Button("Reveal engine") {
+                    if let path = model.installer?.engineDir { NSWorkspace.shared.open(path) }
                 }
-                Spacer()
-                Button("Choose folder…") { model.chooseBottle() }.buttonStyle(GhostButtonStyle())
-            }
-        }
-    }
-
-    private var filesCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Files")
-            row("kernelbase.dll", "engine", "launch fix for the UWP runtime check")
-            row("d3d12.dll", "engine", "shim that speaks to D3DMetal")
-            row("kernelbase.dll", "bottle", "same library inside drive_c")
-            row("d3d12.dll", "bottle", "same library inside drive_c")
-            Divider().overlay(Theme.stroke).padding(.vertical, 2)
-            HStack(spacing: 10) {
-                Button(action: { model.install() }) {
-                    Text(model.busy ? "Working…" : (model.installed ? "Reinstall" : "Install"))
-                }
-                .buttonStyle(GradientButtonStyle(height: 36))
-                .disabled(model.busy || model.selection.isEmpty || model.crossOver == nil)
-
-                Button("Remove") { model.uninstall() }
+                .buttonStyle(GhostButtonStyle())
+                .disabled(model.installer == nil)
+                Button("Restore originals") { model.confirmRestore = true }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled(!model.installed || model.busy)
+                    .disabled(!model.hasBackups || model.busy)
+            }))
 
-                Spacer()
-
-                if model.busy { ProgressView().controlSize(.small) }
-                Button("Apply environment") { model.applyEnvironment() }.buttonStyle(GhostButtonStyle())
-            }
-        }
-        .padding(20)
-        .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke))
-    }
-
-    private func row(_ name: String, _ target: String, _ note: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: model.installed ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 10))
-                .foregroundStyle(model.installed ? Theme.green : Theme.faint.opacity(0.6))
-            Text(name).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.text)
-                .frame(width: 110, alignment: .leading)
-            Text(target).font(.system(size: 9.5, weight: .semibold)).tracking(0.8)
-                .foregroundStyle(Theme.faint).frame(width: 52, alignment: .leading)
-            Text(note).font(.system(size: 10.5)).foregroundStyle(Theme.faint)
-            Spacer()
-        }
-    }
-
-    private var envCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                SectionLabel(text: "Environment")
-                Spacer()
-                Text(model.settings.backend.title)
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint)
-            }
-            ForEach(model.settings.environment.sorted(by: { $0.key < $1.key }), id: \.key) { pair in
-                HStack(spacing: 10) {
-                    Text(pair.key)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Theme.subtext)
-                        .frame(width: 300, alignment: .leading)
-                    Text(pair.value)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Theme.accent)
-                    Spacer()
-                }
-            }
-        }
-        .padding(20)
-        .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke))
-    }
-}
-
-// MARK: - Status
-
-struct StatusView: View {
-    @EnvironmentObject var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            PageHead(title: "Status",
-                     subtitle: "What this Mac and bottle provide right now.",
-                     trailing: AnyView(Button("Copy report") { model.copyReport() }.buttonStyle(GhostButtonStyle())))
-            VStack(spacing: 0) {
-                ForEach(Array(model.checks.enumerated()), id: \.element.id) { index, check in
-                    HStack(alignment: .top, spacing: 12) {
-                        StateDot(state: check.state).padding(.top, 6)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(check.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text)
-                            Text(check.detail).font(.system(size: 10.5, design: .monospaced))
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(summary)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                            Text(model.selectedBottle.map { $0.name } ?? "No bottle selected")
+                                .font(.system(size: 11))
                                 .foregroundStyle(Theme.faint)
-                                .textSelection(.enabled)
                         }
                         Spacer()
-                        Text(check.state.rawValue.uppercased())
-                            .font(.system(size: 9, weight: .bold)).tracking(1)
-                            .foregroundStyle(color(check.state))
+                        Button(model.installed ? "Reinstall" : "Install patches") { model.installPatches() }
+                            .buttonStyle(DriveButtonStyle(height: 34, compact: true))
+                            .disabled(model.busy || model.installer == nil || model.selectedBottle == nil)
                     }
-                    .padding(.vertical, 12)
-                    if index < model.checks.count - 1 {
-                        Rectangle().fill(Theme.stroke).frame(height: 1)
+
+                    if model.busy || model.phase == .done {
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Text(model.progressLabel.isEmpty ? "Working" : model.progressLabel)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Theme.secondary)
+                                Spacer()
+                                if model.phase == .done {
+                                    Text("Finished").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Theme.green)
+                                }
+                            }
+                            ProgressBar(value: model.progressValue)
+                        }
+                        .padding(.vertical, 3)
                     }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke))
 
-            Text("Known limits: Forza Horizon 4 needs an Apple Silicon Mac, macOS 13 or newer, CrossOver 26.3 with GPTK 4, and a bottle that already ran the game once so D3DMetal is registered. Intel Macs and CrossOver 25 are untested.")
-                .font(.system(size: 11)).foregroundStyle(Theme.faint)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-        }
-        .padding(26)
-    }
-
-    private func color(_ state: Check.State) -> Color {
-        switch state {
-        case .ok: return Theme.green
-        case .warn: return Theme.amber
-        case .fail: return Theme.accent2
-        }
-    }
-}
-
-// MARK: - Splash
-
-struct SplashView: View {
-    let season: Season
-    @Local private var progress: CGFloat = 0
-    @Local private var shown = false
-
-    var body: some View {
-        ZStack {
-            Theme.bg
-            HorizonArt(season: season)
-                .opacity(0.42)
-                .scaleEffect(1.04)
-                .blur(radius: 1)
-            LinearGradient(colors: [Theme.bg.opacity(0.55), Theme.bg.opacity(0.96)],
-                           startPoint: .top, endPoint: .bottom)
-
-            VStack(spacing: 18) {
-                Text("MACINTOFH4")
-                    .font(.system(size: 44, weight: .black, design: .rounded))
-                    .tracking(2.4)
-                    .foregroundStyle(LinearGradient(colors: [.white, Theme.accent], startPoint: .top, endPoint: .bottom))
-                    .shadow(color: Theme.accent.opacity(0.5), radius: 26, y: 8)
-                    .opacity(shown ? 1 : 0)
-                    .scaleEffect(shown ? 1 : 0.96)
-                    .blur(radius: shown ? 0 : 8)
-
-                Text("FORZA HORIZON 4   ·   APPLE SILICON")
-                    .font(.system(size: 9.5, weight: .semibold)).tracking(3.4)
-                    .foregroundStyle(.white.opacity(0.5))
-                    .opacity(shown ? 1 : 0)
-
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.07)).frame(width: 220, height: 2)
-                    Capsule().fill(Theme.accentGradient).frame(width: 220 * progress, height: 2)
-                }
-                .padding(.top, 12)
-            }
-        }
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.7)) { shown = true }
-            withAnimation(.easeInOut(duration: 1.4)) { progress = 1 }
-        }
-    }
-}
-
-// MARK: - Launch overlay
-
-struct LaunchOverlay: View {
-    @EnvironmentObject var model: AppModel
-    @Local private var spin = false
-
-    private var steps: [(String, Bool)] {
-        let stage = model.runner.stage
-        let steamDone = stage == .waiting || stage == .game
-        let gameDone = stage == .game
-        return [("Starting Steam", steamDone),
-                ("Waiting for the Steam client", steamDone),
-                ("Launching Forza Horizon 4", gameDone)]
-    }
-
-    private var title: String {
-        switch model.runner.stage {
-        case .steam: return "Starting Steam"
-        case .waiting: return "Waiting for Steam"
-        case .game: return "Game is running"
-        case .failed(let message): return message
-        default: return "Preparing"
-        }
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.6).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle().stroke(Color.white.opacity(0.08), lineWidth: 2).frame(width: 44, height: 44)
-                        Circle().trim(from: 0, to: 0.3)
-                            .stroke(Theme.accentGradient, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .frame(width: 44, height: 44)
-                            .rotationEffect(.degrees(spin ? 360 : 0))
-                        Image(systemName: "flag.checkered")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                        Text(model.selectedBottle?.name ?? "")
-                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.faint)
-                    }
-                    Spacer()
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                        HStack(spacing: 8) {
-                            Image(systemName: step.1 ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 9))
-                                .foregroundStyle(step.1 ? Theme.green : Theme.faint.opacity(0.6))
-                            Text(step.0).font(.system(size: 11))
-                                .foregroundStyle(step.1 ? Theme.subtext : Theme.faint)
+                    if let error = model.errorText {
+                        Banner(tone: .error, title: "Operation failed", lines: [error]) {
+                            model.errorText = nil
                         }
                     }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
 
-                HStack {
-                    Text("Steam warm-up · " + String(Int(model.settings.launchDelay)) + "s")
-                        .font(.system(size: 10)).foregroundStyle(Theme.faint)
-                    Spacer()
-                    Button("Cancel") { model.runner.stop() }.buttonStyle(GhostButtonStyle())
+                    if let report = model.installReport {
+                        let lines = report.installed.map { "Installed " + $0 }
+                            + report.skipped.map { "Already patched: " + $0 }
+                            + report.warnings
+                        Banner(tone: report.warnings.isEmpty ? .success : .warning,
+                               title: report.warnings.isEmpty ? "Patches installed" : "Installed with notes",
+                               lines: lines, onClose: { model.installReport = nil })
+                    }
+
+                    if let report = model.restoreReport {
+                        let lines = report.restored.map { "Restored " + $0 }
+                            + (report.environmentReverted ? ["Environment entries removed"] : [])
+                        Banner(tone: .success, title: "Originals restored", lines: lines) {
+                            model.restoreReport = nil
+                        }
+                    }
+
+                    SectionLabel(text: "Compatibility files")
+                        .padding(.top, 4)
+
+                    if model.statuses.isEmpty {
+                        Text("Choose a bottle in Setup to inspect its files.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.faint)
+                            .padding(.vertical, 18)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(model.statuses.enumerated()), id: \.element.id) { index, status in
+                                PatchRow(status: status)
+                                if index < model.statuses.count - 1 { Hairline() }
+                            }
+                        }
+                    }
+
+                    SectionLabel(text: "What this changes")
+                        .padding(.top, 6)
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(Patch.allCases.enumerated()), id: \.element) { index, patch in
+                            HStack(alignment: .top, spacing: 12) {
+                                Text(patch.rawValue)
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(Theme.cyan)
+                                    .frame(width: 92, alignment: .leading)
+                                Text(patch.summary)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.vertical, 10)
+                            if index < Patch.allCases.count - 1 { Hairline() }
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("Backups are stored next to each file as")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.faint)
+                        Text("*.bak_macintofh4")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Theme.secondary)
+                        Text("and removed only after a verified restore.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.faint)
+                    }
+                }
+                .padding(.horizontal, 30)
+                .padding(.bottom, 26)
+            }
+        }
+    }
+}
+
+private struct PatchRow: View {
+    let status: PatchStatus
+
+    private var color: Color {
+        switch status.state {
+        case .patched: return Theme.green
+        case .original: return Theme.secondary
+        case .missing: return Theme.red
+        case .modified: return Theme.gold
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(status.patch.rawValue)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.text)
+                Text(status.url.deletingLastPathComponent().path)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            Text(status.location.uppercased())
+                .font(.system(size: 9, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(Theme.faint)
+                .frame(width: 46, alignment: .trailing)
+            Text(status.sha.map { String($0.prefix(10)) } ?? "missing")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(Theme.faint)
+                .frame(width: 74, alignment: .trailing)
+            Tag(text: status.state.label, color: color)
+                .frame(width: 64, alignment: .trailing)
+        }
+        .padding(.vertical, 11)
+    }
+}
+
+struct Banner: View {
+    enum Tone { case success, warning, error }
+
+    let tone: Tone
+    let title: String
+    let lines: [String]
+    var onClose: (() -> Void)? = nil
+
+    private var color: Color {
+        switch tone {
+        case .success: return Theme.green
+        case .warning: return Theme.gold
+        case .error: return Theme.red
+        }
+    }
+
+    private var icon: String {
+        switch tone {
+        case .success: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.octagon.fill"
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 12))
+                .foregroundStyle(color)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(22)
-            .frame(width: 380)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Theme.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.stroke))
-            )
-            .shadow(color: .black.opacity(0.55), radius: 46, y: 22)
+            Spacer(minLength: 8)
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Theme.faint)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .transition(.opacity)
-        .onAppear {
-            withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { spin = true }
+        .padding(12)
+        .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(color.opacity(0.22), lineWidth: 1))
+    }
+}
+
+
+// MARK: - Diagnostics
+
+struct DiagnosticsView: View {
+    @EnvironmentObject var model: AppModel
+
+    private var failures: Int { model.checks.filter { $0.state == .fail }.count }
+    private var warnings: Int { model.checks.filter { $0.state == .warn }.count }
+
+    private var headline: String {
+        if failures > 0 { return String(failures) + " check" + (failures == 1 ? "" : "s") + " need attention" }
+        if warnings > 0 { return String(warnings) + " item" + (warnings == 1 ? "" : "s") + " worth checking" }
+        return "Everything checks out"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageHeader(tab: .diagnostics, actions: AnyView(HStack(spacing: 7) {
+                Button("Copy report") { model.copyReport() }.buttonStyle(GhostButtonStyle())
+                Button("Reveal bottle") { model.openBottleFolder() }
+                    .buttonStyle(GhostButtonStyle())
+                    .disabled(model.selectedBottle == nil)
+            }))
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(alignment: .center, spacing: 10) {
+                        StateDot(state: model.worstState, size: 8)
+                        Text(headline)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Button("Run again") { model.updateState() }
+                            .buttonStyle(QuietButtonStyle(height: 28))
+                    }
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(model.checks.enumerated()), id: \.element.id) { index, check in
+                            HStack(alignment: .top, spacing: 12) {
+                                StateDot(state: check.state)
+                                    .padding(.top, 4)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(check.name)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(Theme.text)
+                                    Text(check.detail)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.faint)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 10)
+                                StateText(state: check.state, compact: true)
+                            }
+                            .padding(.vertical, 11)
+                            if index < model.checks.count - 1 { Hairline() }
+                        }
+                    }
+
+                    SectionLabel(text: "Paths")
+                        .padding(.top, 4)
+
+                    VStack(spacing: 0) {
+                        pathRow("Patches", model.installer?.patches.path ?? "not found")
+                        Hairline()
+                        pathRow("Engine", model.installer?.engineDir.path ?? "not found")
+                        Hairline()
+                        pathRow("Bottle", model.selectedBottle?.url.path ?? "none selected")
+                    }
+
+                    SectionLabel(text: "Known limits")
+                        .padding(.top, 4)
+
+                    VStack(alignment: .leading, spacing: 9) {
+                        limit("Online play is not stable. Story, single-player races and the festival work best.")
+                        limit("Some textures and shadows are still wrong under D3DMetal; this is a driver-level limit.")
+                        limit("CrossOver 25 and Intel Macs are untested. CrossOver 26.3 with GPTK 4 is the supported setup.")
+                        limit("The kernelbase.dll patch is version-specific. Check the checksum in the patch list after a Steam update.")
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("Full manual:")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.faint)
+                        Button("docs/install-manual.md") {
+                            NSWorkspace.shared.open(URL(string: "https://github.com/its-c0smic/macintofh4/blob/main/docs/install-manual.md")!)
+                        }
+                        .buttonStyle(LinkButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 30)
+                .padding(.bottom, 26)
+            }
+        }
+    }
+
+    private func pathRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+                .frame(width: 56, alignment: .leading)
+            Text(value)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func limit(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Circle().fill(Theme.faint).frame(width: 3, height: 3).padding(.top, 6)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
 // MARK: - Options
 
+struct DelaySlider: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double> = 0...60
+
+    var body: some View {
+        GeometryReader { geo in
+            let span = range.upperBound - range.lowerBound
+            let fraction = min(max((value - range.lowerBound) / span, 0), 1)
+            let knobX = max(0, min(geo.size.width - 14, CGFloat(fraction) * geo.size.width - 7))
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.09))
+                    .frame(height: 4)
+                Capsule()
+                    .fill(Theme.purple)
+                    .frame(width: max(6, CGFloat(fraction) * geo.size.width), height: 4)
+                Circle()
+                    .fill(Theme.text)
+                    .frame(width: 14, height: 14)
+                    .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                    .offset(x: knobX)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                let raw = Double(min(max(gesture.location.x / geo.size.width, 0), 1)) * span + range.lowerBound
+                value = (raw / 5).rounded() * 5
+            })
+        }
+        .frame(height: 20)
+    }
+}
+
 struct OptionsView: View {
     @ObservedObject var settings: Settings
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
+    private var bundleVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? Installer.version
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Setup").font(.system(size: 20, weight: .bold)).foregroundStyle(Theme.text)
-                    Text("Season, graphics and the launch fixes.")
-                        .font(.system(size: 11)).foregroundStyle(Theme.subtext)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Setup")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Theme.text)
                 Spacer()
-                Button("Done") { dismiss() }.buttonStyle(GhostButtonStyle())
+                Text("v" + bundleVersion)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.faint)
             }
+            .padding(.bottom, 18)
 
-            section("Festival season") {
-                HStack(spacing: 8) {
-                    ForEach(Season.allCases) { season in
-                        Button(action: { settings.season = season }) {
-                            VStack(spacing: 6) {
-                                Image(systemName: season.icon).font(.system(size: 13, weight: .semibold))
-                                Text(season.title).font(.system(size: 10, weight: .semibold))
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    group("Bottle") {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Windows bottle")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                Text("The prefix that contains Steam and Forza Horizon 4.")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.faint)
                             }
-                            .frame(width: 76, height: 52)
-                            .background(
-                                settings.season == season
-                                ? AnyShapeStyle(Theme.accent.opacity(0.16))
-                                : AnyShapeStyle(Color.white.opacity(0.04)),
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(settings.season == season ? Theme.accent.opacity(0.55) : Theme.stroke)
-                            )
-                            .foregroundStyle(settings.season == season ? Theme.text : Theme.subtext)
+                            Spacer()
+                            if model.bottles.isEmpty {
+                                Text("No bottles found")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.faint)
+                                    .frame(width: 150, alignment: .trailing)
+                            } else {
+                                Picker("", selection: Binding(
+                                    get: { model.selection },
+                                    set: { value in
+                                        model.selection = value
+                                        model.updateState()
+                                    })) {
+                                    ForEach(model.bottles) { bottle in
+                                        Text(bottle.name).tag(bottle.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 170)
+                            }
+                            Button("Choose…") { model.chooseBottle() }
+                                .buttonStyle(QuietButtonStyle(height: 26))
                         }
-                        .buttonStyle(.plain)
+                    }
+
+                    group("Graphics") {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Renderer")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                Text("D3DMetal needs GPTK 4 and apd12.dll in the bottle.")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                            Spacer()
+                            HStack(spacing: 3) {
+                                ForEach(Settings.Backend.allCases) { backend in
+                                    Button(backend == .d3dmetal ? "D3DMetal" : "WineD3D") {
+                                        settings.backend = backend
+                                    }
+                                    .buttonStyle(QuietButtonStyle(height: 25, selected: settings.backend == backend))
+                                }
+                            }
+                            .padding(3)
+                            .background(Theme.bg.opacity(0.5), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                        }
+                    }
+
+                    group("Launch") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("Wait before the game starts")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                Spacer()
+                                Text(String(Int(settings.launchDelay)) + "s")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(Theme.cyan)
+                            }
+                            DelaySlider(value: $settings.launchDelay)
+                            Text("Steam needs a few seconds before the game can reach it.")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Theme.faint)
+                        }
+                    }
+
+                    group("Compatibility") {
+                        toggleRow("Explicit input offsets", "HB_TSSHIM_EXPLICIT_INPUT_OFFSETS", $settings.fixStride)
+                        Hairline()
+                        toggleRow("World entry fix", "HB_TSSHIM_FIX_WORLD_ENTRY", $settings.fixWorldEntry)
+                        Hairline()
+                        toggleRow("Aligned heap fix", "HB_TSSHIM_FIX_ALIGNED_HEAP", $settings.fixHeap)
+                        Hairline()
+                        toggleRow("Drift zone fix", "HB_TSSHIM_FIX_DRIFT_ZONE", $settings.fixDrift)
+                        Hairline()
+                        HStack {
+                            Text("Applying changes rewrites the bottle environment and reinstalls the proxy settings.")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Theme.faint)
+                            Spacer()
+                            Button("Apply environment") { model.applyEnvironment() }
+                                .buttonStyle(QuietButtonStyle(height: 26))
+                        }
+                        .padding(.top, 4)
+                    }
+
+                    group("Folders") {
+                        pathLine("Patches", model.installer?.patches.path ?? "not found")
+                        pathLine("Engine", model.installer?.engineDir.path ?? "not found")
                     }
                 }
+                .padding(.bottom, 14)
             }
 
-            section("Graphics") {
-                Picker("", selection: $settings.backend) {
-                    ForEach(Settings.Backend.allCases) { backend in
-                        Text(backend.title).tag(backend)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 340)
-            }
-
-            section("Launch") {
-                HStack(spacing: 12) {
-                    Text("Steam warm-up").font(.system(size: 11.5)).foregroundStyle(Theme.subtext)
-                    Slider(value: $settings.launchDelay, in: 5...60, step: 1).frame(width: 200)
-                    Text(String(Int(settings.launchDelay)) + "s")
-                        .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.faint)
-                }
-            }
-
-            section("Fixes") {
-                VStack(alignment: .leading, spacing: 9) {
-                    toggle("Input stride fix", $settings.fixStride)
-                    toggle("World entry bypass", $settings.fixWorldEntry)
-                    toggle("Aligned heap repair", $settings.fixHeap)
-                    toggle("Drift zone bypass", $settings.fixDrift)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Button("Apply to bottle") { model.applyEnvironment() }.buttonStyle(GhostButtonStyle())
+            HStack(spacing: 8) {
+                Button("Reset to defaults") { settings.reset() }
+                    .buttonStyle(GhostButtonStyle())
                 Spacer()
-                Button("Reset defaults") { settings.reset() }.buttonStyle(GhostButtonStyle())
+                Button("Done") { dismiss() }
+                    .buttonStyle(DriveButtonStyle(height: 32, compact: true))
+                    .keyboardShortcut(.defaultAction)
             }
+            .padding(.top, 16)
         }
         .padding(24)
-        .frame(width: 500)
+        .frame(width: 600, height: 660)
         .background(Theme.bg)
         .preferredColorScheme(.dark)
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text(title.uppercased())
-                .font(.system(size: 9, weight: .bold)).tracking(1.5)
-                .foregroundStyle(Theme.faint)
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: title)
             content()
         }
     }
 
-    private func toggle(_ title: String, _ value: Binding<Bool>) -> some View {
-        Toggle(title, isOn: value)
-            .toggleStyle(.switch)
-            .font(.system(size: 11.5))
-            .foregroundStyle(Theme.subtext)
-            .tint(Theme.accent)
+    private func toggleRow(_ title: String, _ variable: String, _ binding: Binding<Bool>) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                Text(variable)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(Theme.faint)
+            }
+            Spacer()
+            Toggle("", isOn: binding)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Theme.purple)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func pathLine(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+                .frame(width: 52, alignment: .leading)
+            Text(value)
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+// MARK: - Restore confirmation
+
+struct RestoreSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    private var files: [PatchStatus] { model.statuses.filter { $0.backupSHA != nil } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 9) {
+                Image(systemName: "arrow.uturn.backward.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.purple)
+                Text("Restore original files?")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+            }
+
+            Text("The patched files are replaced with the copies saved before installation. Each restore is checked against the backup before the backup is removed.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 0) {
+                ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+                    HStack(spacing: 8) {
+                        Image(systemName: "doc")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Theme.faint)
+                        Text(file.patch.rawValue)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Theme.text)
+                        Text(file.location)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Theme.faint)
+                        Spacer()
+                    }
+                    .padding(.vertical, 6)
+                    if index < files.count - 1 { Hairline() }
+                }
+            }
+            .padding(.horizontal, 10)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            Text("The launcher also removes the environment entries it added. Other bottle settings are kept.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.faint)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(QuietButtonStyle(height: 30))
+                Button("Restore originals") {
+                    model.restoreOriginals()
+                    dismiss()
+                }
+                .buttonStyle(DriveButtonStyle(height: 30, compact: true))
+            }
+        }
+        .padding(22)
+        .frame(width: 430)
+        .background(Theme.bg)
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Splash and launch overlay
+
+struct SplashView: View {
+    @Local private var revealed = false
+
+    var body: some View {
+        ZStack {
+            Theme.bg
+
+            VStack(spacing: 14) {
+                LogoMark(size: 54)
+                Text("MACINTOFH4")
+                    .font(.system(size: 15, weight: .bold))
+                    .tracking(3.2)
+                    .foregroundStyle(Theme.text)
+                Text("Forza Horizon 4 launcher for macOS")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.faint)
+
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.08)).frame(width: 150, height: 2)
+                    Capsule().fill(Theme.brandGradient).frame(width: revealed ? 150 : 0, height: 2)
+                        .animation(.easeInOut(duration: 1.1), value: revealed)
+                }
+                .padding(.top, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { revealed = true }
+    }
+}
+
+struct LaunchOverlay: View {
+    @EnvironmentObject var model: AppModel
+    @Local private var hidden = false
+    @Local private var showProgress = false
+
+    private var stage: GameRunner.Stage { model.runner.stage }
+
+    private var steps: [(String, Bool)] {
+        let steamDone: Bool
+        switch stage {
+        case .waiting, .launching, .running, .stopped: steamDone = true
+        default: steamDone = false
+        }
+        let gameStarted: Bool
+        switch stage {
+        case .running, .stopped: gameStarted = true
+        default: gameStarted = false
+        }
+        return [("Steam session", steamDone), ("Forza Horizon 4", gameStarted)]
+    }
+
+    var body: some View {
+        ZStack {
+            if hidden {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) { hidden = false }
+                        } label: {
+                            HStack(spacing: 7) {
+                                Circle().fill(Theme.cyan).frame(width: 5, height: 5)
+                                Text(stage.title).font(.system(size: 11, weight: .medium))
+                            }
+                        }
+                        .buttonStyle(QuietButtonStyle(height: 28))
+                        .padding(18)
+                    }
+                }
+            } else {
+                Color.black.opacity(0.6).ignoresSafeArea()
+
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text("LAUNCH")
+                            .font(Theme.micro).tracking(2)
+                            .foregroundStyle(Theme.cyan)
+                        Spacer()
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) { hidden = true }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Text(stage.title)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if case .waiting(let seconds) = stage {
+                        Text("Steam is opening. The game starts in " + String(seconds) + " seconds.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.secondary)
+                    } else if case .failed(let message) = stage {
+                        Text(message)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.gold)
+                    } else {
+                        Text("Keep this window open until the game appears.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.secondary)
+                    }
+
+                    VStack(spacing: 8) {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                            HStack(spacing: 9) {
+                                Image(systemName: step.1 ? "checkmark.circle.fill" : "circle.dotted")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(step.1 ? Theme.green : Theme.faint)
+                                Text(step.0)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(step.1 ? Theme.text : Theme.secondary)
+                                Spacer()
+                            }
+                        }
+                    }
+                    .padding(11)
+                    .background(Theme.bg.opacity(0.5), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    HStack(spacing: 8) {
+                        Text("⌘. stops the launch")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.faint)
+                        Spacer()
+                        Button("Stop") { model.stop() }
+                            .buttonStyle(QuietButtonStyle(height: 30))
+                    }
+                }
+                .padding(20)
+                .frame(width: 380)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 1))
+                .shadow(color: .black.opacity(0.4), radius: 30, y: 14)
+            }
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showProgress = true }
+        }
     }
 }
 

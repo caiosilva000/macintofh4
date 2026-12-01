@@ -125,15 +125,33 @@ struct DriveButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
-            .foregroundStyle(Theme.bg)
-            .padding(.horizontal, compact ? 14 : 20)
-            .frame(height: height)
-            .background(Theme.driveGradient, in: RoundedRectangle(cornerRadius: compact ? 9 : 11, style: .continuous))
-            .shadow(color: Theme.orange.opacity(configuration.isPressed ? 0.1 : 0.28), radius: 16, y: 6)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.9 : 1) : 0.45)
+        HoverBody(configuration: configuration, height: height, compact: compact, isEnabled: isEnabled)
+    }
+
+    private struct HoverBody: View {
+        let configuration: Configuration
+        let height: CGFloat
+        let compact: Bool
+        let isEnabled: Bool
+        @Local private var hover = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
+                .foregroundStyle(Theme.bg)
+                .padding(.horizontal, compact ? 14 : 20)
+                .frame(height: height)
+                .background(Theme.driveGradient, in: RoundedRectangle(cornerRadius: compact ? 9 : 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: compact ? 9 : 11, style: .continuous)
+                         .strokeBorder(Color.white.opacity(hover ? 0.35 : 0.12), lineWidth: 1))
+                .shadow(color: Theme.orange.opacity(configuration.isPressed ? 0.1 : (hover ? 0.4 : 0.24)),
+                        radius: hover ? 20 : 14, y: 6)
+                .scaleEffect(configuration.isPressed ? 0.985 : (hover ? 1.012 : 1))
+                .brightness(hover ? 0.04 : 0)
+                .opacity(isEnabled ? (configuration.isPressed ? 0.9 : 1) : 0.45)
+                .animation(.easeOut(duration: 0.14), value: hover)
+                .onHover { hover = $0 }
+        }
     }
 }
 
@@ -143,16 +161,30 @@ struct QuietButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(selected ? Theme.text : Theme.secondary)
-            .padding(.horizontal, 12)
-            .frame(height: height)
-            .background(selected ? Theme.purple.opacity(0.22) : Color.white.opacity(configuration.isPressed ? 0.1 : 0.045),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                     .strokeBorder(selected ? Theme.purple.opacity(0.55) : Theme.hairline, lineWidth: 1))
-            .opacity(isEnabled ? 1 : 0.4)
+        HoverBody(configuration: configuration, height: height, selected: selected, isEnabled: isEnabled)
+    }
+
+    private struct HoverBody: View {
+        let configuration: Configuration
+        let height: CGFloat
+        let selected: Bool
+        let isEnabled: Bool
+        @Local private var hover = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(selected ? Theme.text : (hover ? Theme.text : Theme.secondary))
+                .padding(.horizontal, 12)
+                .frame(height: height)
+                .background(selected ? Theme.purple.opacity(hover ? 0.28 : 0.22) : Color.white.opacity(configuration.isPressed ? 0.1 : (hover ? 0.075 : 0.045)),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                         .strokeBorder(selected ? Theme.purple.opacity(0.55) : (hover ? Theme.stroke : Theme.hairline), lineWidth: 1))
+                .opacity(isEnabled ? 1 : 0.4)
+                .animation(.easeOut(duration: 0.12), value: hover)
+                .onHover { hover = $0 }
+        }
     }
 }
 
@@ -160,19 +192,30 @@ struct GhostButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(configuration.isPressed ? Theme.secondary : Theme.text.opacity(0.8))
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(Color.white.opacity(configuration.isPressed ? 0.09 : 0.04),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                     .strokeBorder(Theme.hairline, lineWidth: 1))
-            .opacity(isEnabled ? 1 : 0.4)
+        HoverBody(configuration: configuration, isEnabled: isEnabled)
+    }
+
+    private struct HoverBody: View {
+        let configuration: Configuration
+        let isEnabled: Bool
+        @Local private var hover = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(hover ? Theme.text : Theme.text.opacity(0.78))
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(Color.white.opacity(configuration.isPressed ? 0.09 : (hover ? 0.07 : 0.04)),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                         .strokeBorder(hover ? Theme.stroke : Theme.hairline, lineWidth: 1))
+                .opacity(isEnabled ? 1 : 0.4)
+                .animation(.easeOut(duration: 0.12), value: hover)
+                .onHover { hover = $0 }
+        }
     }
 }
-
 struct LinkButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -211,5 +254,47 @@ struct TextFieldBox: View {
         .frame(height: 32)
         .background(Theme.bg.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+    }
+}
+// MARK: - Background
+
+struct AppBackground: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x0C0F18), Theme.bg, Color(hex: 0x0B0E16)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+
+            RadialGradient(colors: [Theme.purple.opacity(0.22), .clear],
+                           center: UnitPoint(x: 0.92, y: -0.08),
+                           startRadius: 0, endRadius: 640)
+
+            RadialGradient(colors: [Theme.cyan.opacity(0.08), .clear],
+                           center: UnitPoint(x: 0.05, y: 1.05),
+                           startRadius: 0, endRadius: 520)
+
+            Canvas { context, size in
+                // Sparse asphalt speckle, deterministic so it never flickers.
+                var seed: UInt64 = 0x9E3779B97F4A7C15
+                for _ in 0..<170 {
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let x = CGFloat((seed >> 33) % 10_000) / 10_000 * size.width
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let y = CGFloat((seed >> 33) % 10_000) / 10_000 * size.height
+                    let radius = CGFloat(seed % 3) * 0.4 + 0.3
+                    context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: radius, height: radius)),
+                                 with: .color(.white.opacity(0.05)))
+                }
+
+                // Two long, very quiet track lines.
+                for offset in [-140.0, 220.0] as [CGFloat] {
+                    var path = Path()
+                    path.move(to: CGPoint(x: 0, y: size.height * 0.25 + offset))
+                    path.addLine(to: CGPoint(x: size.width, y: size.height * 0.05 + offset))
+                    context.stroke(path, with: .color(Theme.purple.opacity(0.05)), lineWidth: 1)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
     }
 }

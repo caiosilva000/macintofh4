@@ -2,16 +2,18 @@
 
 # MacintoFH4
 
-A macOS launcher and Wine patch set for **Forza Horizon 4** on Apple Silicon. It checks your
-Steam library, installs the two patched DLLs into CrossOver and your bottle, keeps backups, and
-starts the game. There is no terminal work.
+A macOS launcher and Wine patch set for **Forza Horizon 4** on Apple Silicon. It finds the Wine
+engine that belongs to your bottle (CrossOver or Highball), checks your Steam library, installs
+the two patched DLLs into the engine and bottle, keeps backups, and starts the game. There is no
+terminal work.
 
 Built on an Apple M4 running macOS 27.2.1. The patches target the CrossOver 26.3 engine with
 GPTK 4 (D3DMetal).
 
 ## What it does
 
-- Finds CrossOver and any bottles that contain Steam and Forza Horizon 4.
+- Finds CrossOver or Highball, then picks the engine recorded by the selected bottle.
+- Finds bottles that contain Steam and Forza Horizon 4, including libraries on external drives.
 - Installs `kernelbase.dll` and `d3d12.dll` into the engine and the bottle, with SHA-256 checks,
   a per-bottle lock, and `*.bak_macintofh4` backups.
 - Writes the environment variables the shim needs and removes them again on restore.
@@ -25,13 +27,14 @@ GPTK 4 (D3DMetal).
 | <img src="docs/images/home.png" alt="Home screen"> | <img src="docs/images/patches.png" alt="Patches screen"> |
 | <img src="docs/images/diagnostics.png" alt="Diagnostics screen"> | <img src="docs/images/setup.png" alt="Setup sheet"> |
 
-These were captured on a Mac without CrossOver installed, so the launcher is showing its setup
-state. With CrossOver and a bottle present the same screens show the patch state and a Play button.
+Captured on an M4 with the Highball engine and the game on an external drive. The launcher is
+showing the state before patches are installed; once they are, the same screens show a Play button.
 
 ## Requirements
 
 - Apple Silicon Mac, macOS 13 or newer.
-- [CrossOver 26.3](https://www.codeweavers.com/crossover) with GPTK 4 (D3DMetal).
+- A CrossOver 26.3 engine with GPTK 4 (D3DMetal), from
+  [CrossOver](https://www.codeweavers.com/crossover) or [Highball](https://highball.app).
 - A Steam account that owns Forza Horizon 4 (app `1293830`), installed in a CrossOver bottle.
 - `apd12.dll` (the GPTK 4 D3D12 provider) present in the bottle. The launcher warns when it is
   missing but does not ship it.
@@ -48,11 +51,16 @@ To build it yourself (Xcode command line tools, no other dependencies):
 open build/MacintoFH4.app
 ```
 
+For a self-contained app that carries the installed engine, run `BUNDLE_ENGINE=1 ./launcher/build.sh`.
+That writes `build/MacintoFH4-Engine.app` and is meant for your own Mac: the CrossOver-based engine
+is licensed to CrossOver/Highball and is not included in published releases.
+
 ## First run
 
-1. **CrossOver** — install 26.3 or newer, then reopen the launcher.
+1. **Engine** — install CrossOver 26.3 or Highball, then reopen the launcher. Highball bottles
+   name their engine in `bottle.json`, and the launcher follows that choice.
 2. **Bottle** — pick the bottle that contains Steam and Forza Horizon 4. The launcher also
-   accepts a bottle chosen by hand.
+   accepts a bottle chosen by hand and reads external drives from the bottle configuration.
 3. **Patches** — press Install. The launcher backs up four files, checks the patch checksums,
    copies them into the engine and bottle, and writes the environment.
 4. **Steam** — sign in through Steam in your browser. The callback is a local listener; the
@@ -65,8 +73,8 @@ to launch after the configured delay (20 seconds by default, adjustable in Setup
 
 | File | Installed to | Why |
 |---|---|---|
-| `kernelbase.dll` | CrossOver engine and bottle `system32` | Answers the UWP/VCLibs package query the game blocks on at startup. |
-| `d3d12.dll` | CrossOver engine and bottle `system32` | D3D12 proxy shim: input-stride fix, aligned-heap repair, world-entry and drift-zone exception bypasses. |
+| `kernelbase.dll` | Engine `lib/wine/x86_64-windows` and bottle `system32` | Answers the UWP/VCLibs package query the game blocks on at startup. |
+| `d3d12.dll` | Engine `lib/wine/x86_64-windows` and bottle `system32` | D3D12 proxy shim: input-stride fix, aligned-heap repair, world-entry and drift-zone exception bypasses. |
 
 The shim forwards to the real D3DMetal provider and is controlled by these variables:
 
@@ -101,8 +109,10 @@ Command line fallback: [`scripts/install.sh`](scripts/install.sh) and
   the D3DMetal backend. The launcher warns when the provider is missing.
 - **Steam says the game is not owned.** Sign in again with the account that owns app `1293830`. If
   your profile hides game details, add a Steam Web API key in Account; it is kept in memory only.
-- **No bottles are listed.** Install CrossOver, or use **Choose bottle** in Setup and pick the
-  folder that contains `drive_c`.
+- **No bottles are listed.** Install CrossOver or Highball, or use **Choose bottle** in Setup and
+  pick the folder that contains `drive_c`.
+- **The game is not found on an external drive.** Check that the drive is mounted and that the
+  bottle still maps it; the launcher reads both `dosdevices` and Highball's `externalDrives`.
 
 ## Security and privacy
 
@@ -121,8 +131,9 @@ before opening a pull request.
 ## Build and test
 
 ```sh
-./launcher/build.sh        # builds build/MacintoFH4.app
-./launcher/tests/run.sh    # 37 checks: install, restore, env, lock, corrupt patches
+./launcher/build.sh                  # builds build/MacintoFH4.app
+BUNDLE_ENGINE=1 ./launcher/build.sh  # self-contained local build, not for release
+./launcher/tests/run.sh              # 37 checks: install, restore, env, lock, corrupt patches
 ```
 
 The test suite builds against the same `Installer.swift` the app uses and runs on a temporary
@@ -133,10 +144,9 @@ fixture bottle. It needs no game and no CrossOver install.
 - Online play is not stable. Story, single-player races, and the festival work best.
 - Some textures and shadows are still wrong under D3DMetal; that is a driver-level limit.
 - CrossOver 25 and Intel Macs are untested. CrossOver 26.3 with GPTK 4 is the supported setup.
+- Highball support uses its CrossOver 26.3 engine; D3DMetal still needs the GPTK 4 files in the bottle.
 - The bundled `kernelbase.dll` patch is version-specific and does not boot on every engine build.
   The launcher reports its checksum so you can see which build you have.
-- The launcher only looks for bottles in the standard CrossOver folder and for the game inside
-  `drive_c`. A library on an external drive is not detected automatically.
 
 ## Artwork and trademarks
 

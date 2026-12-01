@@ -45,20 +45,34 @@ final class GameRunner: ObservableObject {
 
     // MARK: - Discovery
 
-    static func wineBinary(_ crossOver: URL) -> URL? {
+    static func wineBinary(_ engine: WineEngine) -> URL? {
         for rel in ["bin/wine64", "bin/wine", "wine/bin/wine64"] {
-            let url = crossOver.appendingPathComponent(rel)
+            let url = engine.root.appendingPathComponent(rel)
             if FileManager.default.isExecutableFile(atPath: url.path) { return url }
         }
         return nil
     }
 
     static func windowsPath(of url: URL, in bottle: Bottle) -> String? {
-        let prefix = bottle.url.appendingPathComponent("drive_c").path + "/"
-        let full = url.path
-        guard full.hasPrefix(prefix) else { return nil }
-        return "C:\\" + String(full.dropFirst(prefix.count)).replacingOccurrences(of: "/", with: "\\")
+        let fm = FileManager.default
+        let target = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let driveC = bottle.url.appendingPathComponent("drive_c").resolvingSymlinksInPath().path
+        if target.hasPrefix(driveC + "/") {
+            return "C:\\" + String(target.dropFirst(driveC.count + 1)).replacingOccurrences(of: "/", with: "\\")
+        }
+        let devices = bottle.url.appendingPathComponent("dosdevices")
+        guard let entries = try? fm.contentsOfDirectory(at: devices, includingPropertiesForKeys: []) else { return nil }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.count == 2, name.hasSuffix(":"), let letter = name.first, letter.isLetter else { continue }
+            let root = entry.resolvingSymlinksInPath().standardizedFileURL.path
+            if target.hasPrefix(root + "/") {
+                return String(letter).uppercased() + ":\\" + String(target.dropFirst(root.count + 1)).replacingOccurrences(of: "/", with: "\\")
+            }
+        }
+        return nil
     }
+
 
     static func steamBinary(in bottle: Bottle) -> URL? {
         let candidates = ["drive_c/Program Files (x86)/Steam/steam.exe",
@@ -78,14 +92,14 @@ final class GameRunner: ObservableObject {
 
     // MARK: - Launch
 
-    func play(bottle: Bottle, crossOver: URL, env: [String: String], delay: Double) {
+    func play(bottle: Bottle, engine: WineEngine, env: [String: String], delay: Double) {
         guard !isBusy else {
             log?("launch ignored: an operation is already running")
             return
         }
-        guard let wine = Self.wineBinary(crossOver) else {
-            stage = .failed("CrossOver has no wine binary to run.")
-            log?("wine binary missing in " + crossOver.path)
+        guard let wine = Self.wineBinary(engine) else {
+            stage = .failed(engine.name + " has no wine binary to run.")
+            log?("wine binary missing in " + engine.root.path)
             return
         }
         guard let gameURL = bottle.gameURL else {
@@ -108,6 +122,28 @@ final class GameRunner: ObservableObject {
         for (key, value) in env { runEnv[key] = value }
         runEnv["WINEPREFIX"] = bottle.url.path
         runEnv["WINEDEBUG"] = "-all"
+
+        // Highball keeps the D3DMetal framework outside the Wine tree and passes
+        // its bottle environment when it launches. Match that so Play works
+        // without opening Highball first.
+        if engine.kind == .highball || engine.kind == .bundled {
+            if let external = engine.d3dMetalFramework {
+                let paths = [external.path, engine.frameworks?.path].compactMap { $0 }
+                runEnv["DYLD_FALLBACK_FRAMEWORK_PATH"] = paths.joined(separator: ":")
+                runEnv["DYLD_FALLBACK_LIBRARY_PATH"] = paths.joined(separator: ":")
+            }
+            if let frameworks = engine.frameworks {
+                runEnv["GST_PLUGIN_PATH"] = frameworks.appendingPathComponent("GStreamer.framework/Versions/1.0/lib/gstreamer-1.0").path
+                runEnv["D3DM_MTL4"] = "0"
+            }
+            if let data = try? Data(contentsOf: bottle.url.appendingPathComponent("bottle.json")),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let bottleEnv = json["environment"] as? [String: String] {
+                for (key, value) in bottleEnv where key != "DYLD_INSERT_LIBRARIES" {
+                    runEnv[key] = value
+                }
+            }
+        }
 
         if let steamURL = Self.steamBinary(in: bottle),
            let steamPath = Self.steamWindowsPath(bottle) {

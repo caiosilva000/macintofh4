@@ -140,8 +140,53 @@ final class InstallLock {
     }
 }
 
+struct WineEngine {
+    enum Kind: String {
+        case crossOver, highball, bundled
+
+        var label: String {
+            switch self {
+            case .crossOver: return "CrossOver"
+            case .highball: return "Highball"
+            case .bundled: return "Bundled engine"
+            }
+        }
+    }
+
+    let root: URL          // contains bin/wine and lib/wine/x86_64-windows
+    let bundleRoot: URL?   // outer folder with renderers/ and frameworks/
+    let kind: Kind
+    let version: String?
+
+    var name: String {
+        switch kind {
+        case .crossOver: return "CrossOver" + (version.map { " " + $0 } ?? "")
+        case .highball: return "Highball" + (version.map { " " + $0 } ?? "")
+        case .bundled: return "Bundled engine" + (version.map { " " + $0 } ?? "")
+        }
+    }
+
+    var d3dMetalFramework: URL? {
+        bundleRoot?.appendingPathComponent("renderers/d3dmetal/external")
+    }
+
+    var frameworks: URL? { bundleRoot?.appendingPathComponent("frameworks") }
+
+    static func highballCandidates() -> [URL] {
+        let base = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/Highball/engines")
+        guard let items = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }
+        let sorted = items.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a > b
+        }
+        return sorted.filter { FileManager.default.fileExists(atPath: $0.appendingPathComponent("engine/bin/wine").path) }
+    }
+}
+
 struct Installer {
-    static let version = "2.0.0"
+    static let version = "2.1.0"
     static let managedEnvironmentKeys = [
         "CX_GRAPHICS_BACKEND", "HB_D3D12_REAL",
         "HB_TSSHIM_EXPLICIT_INPUT_OFFSETS", "HB_TSSHIM_FIX_WORLD_ENTRY",
@@ -154,16 +199,65 @@ struct Installer {
 
     // MARK: - Discovery
 
-    static func locateCrossOver() -> URL? {
-        let candidates = [
+    static func locateEngine(bundle: Bundle = .main) -> WineEngine? {
+        let fm = FileManager.default
+
+        // 1. Engine shipped inside the app.
+        if let res = bundle.resourceURL {
+            let outer = res.appendingPathComponent("engine")
+            // Accept both layouts: a bare engine tree, or Highball's
+            // <engine-id>/engine + manifest.json.
+            for root in [outer, outer.appendingPathComponent("engine")] {
+                guard fm.fileExists(atPath: root.appendingPathComponent("lib/wine/x86_64-windows/kernelbase.dll").path) else { continue }
+                let manifest = (try? String(contentsOf: outer.appendingPathComponent("manifest.json"), encoding: .utf8))
+                    ?? (try? String(contentsOf: root.appendingPathComponent("manifest.json"), encoding: .utf8))
+                let version = manifest.flatMap { $0.contains("x64-crossover26.3") ? "26.3" : nil }
+                return WineEngine(root: root, bundleRoot: outer, kind: .bundled, version: version)
+            }
+        }
+
+        // 2. CrossOver.
+        let crossOver = [
             "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver",
             NSHomeDirectory() + "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver"
         ]
-        for path in candidates where FileManager.default.fileExists(atPath: path + "/lib/wine") {
-            return URL(fileURLWithPath: path)
+        for path in crossOver where fm.fileExists(atPath: path + "/lib/wine/x86_64-windows/kernelbase.dll") {
+            let url = URL(fileURLWithPath: path)
+            return WineEngine(root: url, bundleRoot: nil, kind: .crossOver, version: nil)
+        }
+
+        // 3. Highball.
+        for outer in WineEngine.highballCandidates() {
+            let root = outer.appendingPathComponent("engine")
+            let manifest = try? String(contentsOf: outer.appendingPathComponent("manifest.json"), encoding: .utf8)
+            let version = manifest.flatMap { text -> String? in
+                guard let range = text.range(of: "x64-crossover") else { return nil }
+                let tail = text[range.upperBound...].prefix { $0.isNumber || $0 == "." }
+                return tail.isEmpty ? nil : String(tail)
+            }
+            return WineEngine(root: root, bundleRoot: outer, kind: .highball, version: version)
         }
         return nil
     }
+
+    static func highballEngine(id: String) -> WineEngine? {
+        let base = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/Highball/engines")
+            .appendingPathComponent(id)
+        let root = base.appendingPathComponent("engine")
+        guard FileManager.default.fileExists(atPath: root.appendingPathComponent("bin/wine").path) else { return nil }
+        return WineEngine(root: root, bundleRoot: base, kind: .highball, version: id.contains("crossover26.3") ? "26.3" : nil)
+    }
+
+    static func engine(for bottle: Bottle, fallback: WineEngine?) -> WineEngine? {
+        guard let data = try? Data(contentsOf: bottle.url.appendingPathComponent("bottle.json")),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = json["engineID"] as? String,
+              let engine = highballEngine(id: id) else { return fallback }
+        return engine
+    }
+
+    static func locateCrossOver() -> URL? { locateEngine()?.root }
 
     static func locatePatches() -> URL? {
         var candidates: [URL] = []
@@ -178,11 +272,11 @@ struct Installer {
     }
 
     static func findGame(in bottle: URL) -> URL? {
+        let fm = FileManager.default
         let direct = ["Program Files (x86)/Steam/steamapps/common/ForzaHorizon4/ForzaHorizon4.exe",
                       "Program Files/Steam/steamapps/common/ForzaHorizon4/ForzaHorizon4.exe",
                       "steamapps/common/ForzaHorizon4/ForzaHorizon4.exe",
                       "Program Files (x86)/SteamLibrary/steamapps/common/ForzaHorizon4/ForzaHorizon4.exe"]
-        let fm = FileManager.default
         for rel in direct {
             let url = bottle.appendingPathComponent(rel)
             if fm.fileExists(atPath: url.path) { return url }
@@ -196,19 +290,57 @@ struct Installer {
                 return item
             }
         }
+
+        // Libraries mapped through dosdevices, or listed in bottle.json.
+        var volumes: [URL] = []
+        let devices = bottle.appendingPathComponent("dosdevices")
+        if let entries = try? fm.contentsOfDirectory(at: devices, includingPropertiesForKeys: [.isSymbolicLinkKey]) {
+            for entry in entries {
+                let name = entry.lastPathComponent
+                guard name.count == 2, name.hasSuffix(":"), name.first!.isLetter else { continue }
+                volumes.append(entry.resolvingSymlinksInPath())
+            }
+        }
+        if let data = try? Data(contentsOf: bottle.appendingPathComponent("bottle.json")),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let drives = json["externalDrives"] as? [[String: Any]] {
+            for drive in drives {
+                if let path = drive["path"] as? String { volumes.append(URL(fileURLWithPath: path)) }
+            }
+        }
+        let libraryPaths = [
+            "SteamLibrary/steamapps/common/ForzaHorizon4/ForzaHorizon4.exe",
+            "steamapps/common/ForzaHorizon4/ForzaHorizon4.exe",
+            "Games/ForzaHorizon4/ForzaHorizon4.exe"
+        ]
+        for volume in volumes {
+            for rel in libraryPaths {
+                let url = volume.appendingPathComponent(rel)
+                if fm.fileExists(atPath: url.path) { return url }
+            }
+        }
         return nil
     }
 
-    static func bottles(crossOver: URL) -> [Bottle] {
+    static func bottles(engine: WineEngine) -> [Bottle] {
         let fm = FileManager.default
-        let dir = URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent("Library/Application Support/CrossOver/Bottles")
-        guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        let roots = [
+            home.appendingPathComponent("Library/Application Support/CrossOver/Bottles"),
+            home.appendingPathComponent("Library/Application Support/Highball/Bottles"),
+            home.appendingPathComponent("Library/Application Support/Highball/bottles")
+        ]
+        var seen = Set<String>()
         var out: [Bottle] = []
-        for item in items {
-            guard (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
-            guard fm.fileExists(atPath: item.appendingPathComponent("drive_c").path) else { continue }
-            out.append(Bottle(id: item.path, url: item, name: item.lastPathComponent, hasGame: findGame(in: item) != nil))
+        for dir in roots {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
+            for item in items {
+                guard (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                guard fm.fileExists(atPath: item.appendingPathComponent("drive_c").path) else { continue }
+                let key = item.resolvingSymlinksInPath().path
+                guard seen.insert(key).inserted else { continue }
+                out.append(Bottle(id: item.path, url: item, name: item.lastPathComponent, hasGame: findGame(in: item) != nil))
+            }
         }
         return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }

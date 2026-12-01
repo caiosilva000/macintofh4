@@ -23,7 +23,7 @@ final class AppModel: ObservableObject {
     @Published var optionsShown = false
     @Published var confirmRestore = false
     @Published var requestedTab: Tab? = nil
-    @Published var crossOver: URL?
+    @Published var engine: WineEngine?
 
     let log = LogStore()
     let auth = SteamAuth()
@@ -45,26 +45,48 @@ final class AppModel: ObservableObject {
         runner.objectWillChange
             .sink { [weak self] _ in DispatchQueue.main.async { self?.objectWillChange.send() } }
             .store(in: &bag)
-        crossOver = Installer.locateCrossOver()
+        engine = Installer.locateEngine()
     }
 
     var selectedBottle: Bottle? { bottles.first { $0.id == selection } }
     var installed: Bool { !statuses.isEmpty && statuses.allSatisfy { $0.state == .patched } }
     var ready: Bool { installed && !providerMissing }
 
+    var systemStatus: (text: String, state: Check.State) {
+        if engine == nil { return ("Install an engine", .fail) }
+        if selectedBottle == nil { return ("Choose a bottle", .warn) }
+        if !installed { return ("Patches needed", .warn) }
+        if providerMissing { return ("Graphics setup", .warn) }
+        return ("Ready to play", .ok)
+    }
+
+    var systemDetail: String {
+        let engineName = activeEngine?.name ?? "No engine"
+        if let bottle = selectedBottle { return engineName + " · " + bottle.name }
+        return engineName
+    }
+
+    /// The engine that belongs to the selected bottle. A Highball bottle names
+    /// its engine in bottle.json, and that engine may not be the newest one.
+    var activeEngine: WineEngine? {
+        if let engine, engine.kind == .bundled { return engine }
+        guard let selectedBottle else { return engine }
+        return Installer.engine(for: selectedBottle, fallback: engine)
+    }
+
     var installer: Installer? {
-        guard let cx = crossOver, let patches = Installer.locatePatches() else { return nil }
-        return Installer(crossOver: cx, patches: patches)
+        guard let activeEngine, let patches = Installer.locatePatches() else { return nil }
+        return Installer(crossOver: activeEngine.root, patches: patches)
     }
 
     func refresh() {
-        crossOver = Installer.locateCrossOver()
-        guard let cx = crossOver else {
-            log.log("CrossOver not found in /Applications")
+        engine = Installer.locateEngine()
+        guard let engine else {
+            log.log("No Wine engine found (CrossOver or Highball)")
             runDiagnostics()
             return
         }
-        bottles = Installer.bottles(crossOver: cx)
+        bottles = Installer.bottles(engine: engine)
         if !bottles.contains(where: { $0.id == selection }) {
             selection = (bottles.first(where: { $0.hasGame }) ?? bottles.first)?.id ?? ""
         }
@@ -87,7 +109,7 @@ final class AppModel: ObservableObject {
     }
 
     func runDiagnostics() {
-        checks = Diagnostics.run(bottle: selectedBottle, crossOver: crossOver, installed: installed, settings: settings)
+        checks = Diagnostics.run(bottle: selectedBottle, engine: activeEngine, installed: installed, settings: settings)
     }
 
     var worstState: Check.State {
@@ -197,7 +219,7 @@ final class AppModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.message = "Select a CrossOver bottle (the folder containing drive_c)"
+        panel.message = "Select a bottle folder (the one containing drive_c)"
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 let bottle = try Installer.bottle(at: url)
@@ -212,8 +234,8 @@ final class AppModel: ObservableObject {
     }
 
     func play() {
-        guard ready, let cx = crossOver, let bottle = selectedBottle else { return }
-        runner.play(bottle: bottle, crossOver: cx, env: settings.environment, delay: settings.launchDelay)
+        guard ready, let activeEngine, let bottle = selectedBottle else { return }
+        runner.play(bottle: bottle, engine: activeEngine, env: settings.environment, delay: settings.launchDelay)
     }
 
     func stop() { runner.stop() }
@@ -238,9 +260,9 @@ final class AppModel: ObservableObject {
     }
 
     private func detect() {
-        if let cx = Installer.locateCrossOver() {
-            print("crossover: " + cx.path)
-            for b in Installer.bottles(crossOver: cx) {
+        if let engine = Installer.locateEngine() {
+            print("engine: " + engine.name + " at " + engine.root.path)
+            for b in Installer.bottles(engine: engine) {
                 print("bottle: " + b.name + " game=" + String(b.hasGame))
             }
         } else {
@@ -391,12 +413,22 @@ struct Sidebar: View {
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) { tab = .diagnostics }
                 } label: {
-                    HStack(spacing: 8) {
-                        StateDot(state: model.ready ? .ok : (model.installed ? .warn : .warn))
-                        Text(model.ready ? "Ready to play" : (model.installed ? "Check graphics" : "Setup needed"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Theme.secondary)
-                        Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            StateDot(state: model.systemStatus.state)
+                            Text(model.systemStatus.text)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.secondary)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        Text(model.systemDetail)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Theme.faint)
+                            .lineLimit(1)
+                            .padding(.leading, 15)
                     }
                     .contentShape(Rectangle())
                 }
@@ -413,7 +445,7 @@ struct Sidebar: View {
                         Text("Setup")
                             .font(.system(size: 11.5, weight: .medium))
                         Spacer(minLength: 0)
-                        Text("2.0")
+                        Text(Installer.version)
                             .font(.system(size: 9, weight: .medium, design: .monospaced))
                             .foregroundStyle(Theme.faint)
                     }
@@ -427,7 +459,7 @@ struct Sidebar: View {
         }
         .frame(width: 232)
         .frame(maxHeight: .infinity)
-        .background(Theme.sidebar)
+        .background(Theme.sidebar.opacity(0.94))
         .overlay(alignment: .trailing) {
             Rectangle().fill(Theme.hairline).frame(width: 1)
         }
@@ -441,6 +473,8 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
+            AppBackground()
+
             HStack(spacing: 0) {
                 Sidebar(tab: $tab)
                 Group {
@@ -467,6 +501,7 @@ struct ContentView: View {
         }
         .frame(width: 1120, height: 760)
         .background(Theme.bg)
+        .tint(Theme.purple)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $model.optionsShown) {
             OptionsView(settings: model.settings, model: model)

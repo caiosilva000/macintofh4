@@ -43,8 +43,6 @@ final class GameRunner: ObservableObject {
 
     var isBusy: Bool { stage.isBusy }
 
-    // MARK: - Discovery
-
     static func wineBinary(_ engine: WineEngine) -> URL? {
         for rel in ["bin/wine64", "bin/wine", "wine/bin/wine64"] {
             let url = engine.root.appendingPathComponent(rel)
@@ -73,7 +71,6 @@ final class GameRunner: ObservableObject {
         return nil
     }
 
-
     static func steamBinary(in bottle: Bottle) -> URL? {
         let candidates = ["drive_c/Program Files (x86)/Steam/steam.exe",
                           "drive_c/Program Files/Steam/steam.exe",
@@ -89,8 +86,6 @@ final class GameRunner: ObservableObject {
         guard let steam = steamBinary(in: bottle) else { return nil }
         return windowsPath(of: steam, in: bottle)
     }
-
-    // MARK: - Launch
 
     func play(bottle: Bottle, engine: WineEngine, env: [String: String], delay: Double) {
         guard !isBusy else {
@@ -117,33 +112,10 @@ final class GameRunner: ObservableObject {
 
         generation += 1
         let token = generation
-
         var runEnv = ProcessInfo.processInfo.environment
         for (key, value) in env { runEnv[key] = value }
         runEnv["WINEPREFIX"] = bottle.url.path
         runEnv["WINEDEBUG"] = "-all"
-
-        // Highball keeps the D3DMetal framework outside the Wine tree and passes
-        // its bottle environment when it launches. Match that so Play works
-        // without opening Highball first.
-        if engine.kind == .highball || engine.kind == .bundled {
-            if let external = engine.d3dMetalFramework {
-                let paths = [external.path, engine.frameworks?.path].compactMap { $0 }
-                runEnv["DYLD_FALLBACK_FRAMEWORK_PATH"] = paths.joined(separator: ":")
-                runEnv["DYLD_FALLBACK_LIBRARY_PATH"] = paths.joined(separator: ":")
-            }
-            if let frameworks = engine.frameworks {
-                runEnv["GST_PLUGIN_PATH"] = frameworks.appendingPathComponent("GStreamer.framework/Versions/1.0/lib/gstreamer-1.0").path
-                runEnv["D3DM_MTL4"] = "0"
-            }
-            if let data = try? Data(contentsOf: bottle.url.appendingPathComponent("bottle.json")),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let bottleEnv = json["environment"] as? [String: String] {
-                for (key, value) in bottleEnv where key != "DYLD_INSERT_LIBRARIES" {
-                    runEnv[key] = value
-                }
-            }
-        }
 
         if let steamURL = Self.steamBinary(in: bottle),
            let steamPath = Self.steamWindowsPath(bottle) {
@@ -215,9 +187,7 @@ final class GameRunner: ObservableObject {
             guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
             let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             DispatchQueue.main.async {
-                for line in lines where !line.isEmpty {
-                    self?.log?("game: " + line)
-                }
+                for line in lines where !line.isEmpty { self?.log?("game: " + line) }
             }
         }
 

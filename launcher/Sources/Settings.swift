@@ -39,8 +39,7 @@ final class Settings: ObservableObject {
 
     var environment: [String: String] {
         var env: [String: String] = [
-            "CX_GRAPHICS_BACKEND": backend == .d3dmetal ? "d3dmetal" : "wined3d",
-            "HB_D3D12_REAL": "apd12.dll"
+            "CX_GRAPHICS_BACKEND": backend == .d3dmetal ? "d3dmetal" : "wined3d"
         ]
         if fixStride { env["HB_TSSHIM_EXPLICIT_INPUT_OFFSETS"] = "1" }
         if fixWorldEntry { env["HB_TSSHIM_FIX_WORLD_ENTRY"] = "1" }

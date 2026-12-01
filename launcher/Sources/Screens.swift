@@ -86,6 +86,23 @@ struct HomeView: View {
     }
 }
 
+struct HeroChip: View {
+    let icon: String
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).font(.system(size: 8.5, weight: .semibold))
+            Text(text).font(.system(size: 10, weight: .semibold))
+        }
+        .foregroundStyle(Theme.text.opacity(0.9))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4.5)
+        .background(Color.black.opacity(0.38), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+    }
+}
+
 struct HeroCard: View {
     @EnvironmentObject var model: AppModel
     @Binding var tab: Tab
@@ -95,8 +112,8 @@ struct HeroCard: View {
     private var statusLine: String {
         if model.runner.isBusy { return model.runner.stage.title }
         if model.busy { return model.progressLabel }
-        if model.crossOver == nil { return "CrossOver is not installed in /Applications" }
-        if model.selectedBottle == nil { return "No CrossOver bottle with a Windows prefix was found" }
+        if model.engine == nil { return "No Wine engine found. Install CrossOver 26.3." }
+        if model.selectedBottle == nil { return "No bottle with a Windows prefix was found" }
         if !model.installed { return String(patched) + " of 4 compatibility files installed" }
         if model.providerMissing { return "D3DMetal provider (apd12.dll) is missing from this bottle" }
         if !model.auth.signedIn { return "Patches are in place. Sign in with Steam before launch." }
@@ -107,7 +124,7 @@ struct HeroCard: View {
 
     private var cta: (title: String, enabled: Bool, action: () -> Void) {
         if model.busy { return (model.progressLabel, false, {}) }
-        if model.crossOver == nil {
+        if model.engine == nil {
             return ("Install CrossOver", true, {
                 NSWorkspace.shared.open(URL(string: "https://www.codeweavers.com/crossover")!)
             })
@@ -130,6 +147,18 @@ struct HeroCard: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             HeroBanner(height: 300)
+
+            VStack {
+                HStack(spacing: 6) {
+                    Spacer()
+                    HeroChip(icon: "bolt.horizontal.fill", text: model.settings.backend == .d3dmetal ? "D3DMetal" : "WineD3D")
+                    if let bottle = model.selectedBottle {
+                        HeroChip(icon: "shippingbox", text: bottle.name)
+                    }
+                }
+                Spacer()
+            }
+            .padding(16)
 
             LinearGradient(stops: [
                 .init(color: .clear, location: 0.35),
@@ -233,7 +262,7 @@ struct ReadinessStrip: View {
             separator
             cell(label: "Graphics",
                  value: model.settings.backend == .d3dmetal ? "D3DMetal" : "WineD3D",
-                 state: (model.providerMissing || model.crossOver == nil) ? .warn : .ok)
+                 state: (model.providerMissing || model.engine == nil) ? .warn : .ok)
             separator
             cell(label: "Steam",
                  value: model.auth.signedIn ? (model.auth.ownsGame == true ? "Owned" : "Unverified") : "Signed out",
@@ -270,11 +299,11 @@ struct FirstRun: View {
 
     private var steps: [(String, String, Bool, String?, (() -> Void)?)] {
         [
-            ("CrossOver",
-             model.crossOver == nil ? "CrossOver 26.3 is not installed. Install it, then reopen this launcher." : "Found at " + (model.crossOver?.lastPathComponent ?? ""),
-             model.crossOver != nil,
-             model.crossOver == nil ? "Download" : nil,
-             model.crossOver == nil ? { NSWorkspace.shared.open(URL(string: "https://www.codeweavers.com/crossover")!) } : nil),
+            ("Engine",
+             model.engine == nil ? "No CrossOver or Highball engine found. Install CrossOver 26.3, then reopen this launcher." : (model.engine?.name ?? "Engine") + " is available.",
+             model.engine != nil,
+             model.engine == nil ? "Download" : nil,
+             model.engine == nil ? { NSWorkspace.shared.open(URL(string: "https://www.codeweavers.com/crossover")!) } : nil),
             ("Bottle",
              model.selectedBottle == nil ? "Pick the bottle that holds Steam and Forza Horizon 4." : model.selectedBottle!.name + " is selected.",
              model.selectedBottle != nil,
@@ -293,56 +322,73 @@ struct FirstRun: View {
         ]
     }
 
+    private var done: Int { steps.filter { $0.2 }.count }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
                 SectionLabel(text: "First run")
                 Spacer()
-                Text("4 steps")
+                Text(String(done) + " of 4 done")
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Theme.faint)
+                    .foregroundStyle(done == 4 ? Theme.green : Theme.faint)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.06)).frame(width: 56, height: 3)
+                    Capsule().fill(Theme.purple).frame(width: 56 * CGFloat(done) / 4, height: 3)
+                }
             }
-            .padding(.bottom, 8)
 
-            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-                HStack(alignment: .top, spacing: 13) {
-                    ZStack {
-                        Circle()
-                            .fill(step.2 ? Theme.purple.opacity(0.9) : Color.white.opacity(0.04))
-                            .frame(width: 22, height: 22)
-                        if step.2 {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(Theme.bg)
-                        } else {
-                            Text(String(index + 1))
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(Theme.faint)
+            VStack(spacing: 0) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .top, spacing: 13) {
+                        ZStack {
+                            Circle()
+                                .fill(step.2 ? Theme.purple : Theme.surface)
+                                .frame(width: 21, height: 21)
+                                .overlay(Circle().strokeBorder(step.2 ? Color.clear : Theme.stroke, lineWidth: 1))
+                            if step.2 {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(Theme.bg)
+                            } else {
+                                Text(String(index + 1))
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(step.0)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(step.2 ? Theme.text.opacity(0.75) : Theme.text)
+                            Text(step.1)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(step.2 ? Theme.faint : Theme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 10)
+                        if let title = step.3, let action = step.4 {
+                            Button(title, action: action)
+                                .buttonStyle(QuietButtonStyle(height: 26))
+                                .disabled(model.selectedBottle == nil && title == "Install")
+                        } else if step.2 {
+                            StateText(state: .ok)
                         }
                     }
-                    .padding(.top, 1)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(step.0)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(Theme.text)
-                        Text(step.1)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 10)
-                    if let title = step.3, let action = step.4 {
-                        Button(title, action: action)
-                            .buttonStyle(QuietButtonStyle(height: 26))
-                            .disabled(model.selectedBottle == nil && title == "Install")
-                    } else {
-                        StateText(state: step.2 ? .ok : .warn)
-                    }
+                    .padding(.vertical, 10)
+                    if index < steps.count - 1 { Hairline().padding(.leading, 34) }
                 }
-                .padding(.vertical, 11)
-                if index < steps.count - 1 { Hairline() }
             }
+            .background(alignment: .topLeading) {
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(width: 1)
+                    .padding(.leading, 10)
+                    .padding(.vertical, 21)
+            }
+            .padding(.horizontal, 14)
+            .background(Theme.surface.opacity(0.42), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
         }
         .padding(.top, 2)
     }
@@ -745,10 +791,23 @@ struct PatchesView: View {
                             .foregroundStyle(Theme.faint)
                             .padding(.vertical, 18)
                     } else {
-                        VStack(spacing: 0) {
-                            ForEach(Array(model.statuses.enumerated()), id: \.element.id) { index, status in
-                                PatchRow(status: status)
-                                if index < model.statuses.count - 1 { Hairline() }
+                        ForEach(["engine", "bottle"], id: \.self) { location in
+                            let rows = model.statuses.filter { $0.location == location }
+                            if !rows.isEmpty {
+                                HStack(spacing: 8) {
+                                    SectionLabel(text: location == "engine" ? "Engine files" : "Bottle files")
+                                    Spacer()
+                                    Text(location == "engine" ? "Wine engine" : (model.selectedBottle?.name ?? "Bottle"))
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(Theme.faint)
+                                }
+                                .padding(.top, 8)
+                                VStack(spacing: 0) {
+                                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, status in
+                                        PatchRow(status: status)
+                                        if index < rows.count - 1 { Hairline() }
+                                    }
+                                }
                             }
                         }
                     }
@@ -805,6 +864,11 @@ private struct PatchRow: View {
         }
     }
 
+    private var folder: String {
+        if status.location == "engine" { return "lib/wine/x86_64-windows" }
+        return "drive_c/windows/system32"
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             Circle().fill(color).frame(width: 6, height: 6)
@@ -812,26 +876,19 @@ private struct PatchRow: View {
                 Text(status.patch.rawValue)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.text)
-                Text(status.url.deletingLastPathComponent().path)
+                Text(folder)
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(Theme.faint)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
             }
             Spacer(minLength: 8)
-            Text(status.location.uppercased())
-                .font(.system(size: 9, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(Theme.faint)
-                .frame(width: 46, alignment: .trailing)
             Text(status.sha.map { String($0.prefix(10)) } ?? "missing")
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(Theme.faint)
                 .frame(width: 74, alignment: .trailing)
             Tag(text: status.state.label, color: color)
-                .frame(width: 64, alignment: .trailing)
+                .frame(width: 68, alignment: .trailing)
         }
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
     }
 }
 
@@ -1058,6 +1115,13 @@ struct OptionsView: View {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? Installer.version
     }
 
+    /// CrossOver keeps launch environment in cxbottle.conf. Highball has no
+    /// such file and receives the variables from the launcher instead.
+    private var supportsEnvFile: Bool {
+        guard let bottle = model.selectedBottle else { return false }
+        return FileManager.default.fileExists(atPath: bottle.url.appendingPathComponent("cxbottle.conf").path)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -1071,8 +1135,8 @@ struct OptionsView: View {
             }
             .padding(.bottom, 18)
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 16) {
+            ScrollView(showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 15) {
                     group("Bottle") {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
@@ -1105,6 +1169,29 @@ struct OptionsView: View {
                             }
                             Button("Choose…") { model.chooseBottle() }
                                 .buttonStyle(QuietButtonStyle(height: 26))
+                        }
+                    }
+
+                    group("Engine") {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(model.activeEngine?.name ?? "Not found")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                Text(model.activeEngine?.root.path ?? "Install CrossOver or Highball.")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(Theme.faint)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            if let engine = model.activeEngine {
+                                Tag(text: engine.kind.label, color: Theme.cyan)
+                            }
+                            Button("Rescan") {
+                                model.refresh()
+                            }
+                            .buttonStyle(QuietButtonStyle(height: 26))
                         }
                     }
 
@@ -1160,13 +1247,17 @@ struct OptionsView: View {
                         Hairline()
                         toggleRow("Drift zone fix", "HB_TSSHIM_FIX_DRIFT_ZONE", $settings.fixDrift)
                         Hairline()
-                        HStack {
-                            Text("Applying changes rewrites the bottle environment and reinstalls the proxy settings.")
+                        HStack(alignment: .top) {
+                            Text(supportsEnvFile
+                                 ? "Writes the variables to cxbottle.conf and reinstalls the proxy settings."
+                                 : "This engine has no cxbottle.conf. The launcher passes the variables to the game at launch.")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Theme.faint)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                             Button("Apply environment") { model.applyEnvironment() }
                                 .buttonStyle(QuietButtonStyle(height: 26))
+                                .disabled(!supportsEnvFile)
                         }
                         .padding(.top, 4)
                     }
@@ -1190,8 +1281,12 @@ struct OptionsView: View {
             .padding(.top, 16)
         }
         .padding(24)
-        .frame(width: 600, height: 660)
+        .frame(width: 600, height: 690)
         .background(Theme.bg)
+        .background(
+            RadialGradient(colors: [Theme.purple.opacity(0.14), .clear],
+                           center: .topTrailing, startRadius: 0, endRadius: 420)
+        )
         .preferredColorScheme(.dark)
     }
 

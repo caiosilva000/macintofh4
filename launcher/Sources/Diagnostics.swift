@@ -21,7 +21,7 @@ enum Diagnostics {
         return obj["CFBundleShortVersionString"] as? String
     }
 
-    static func run(bottle: Bottle?, crossOver: URL?, installed: Bool, settings: Settings) -> [Check] {
+    static func run(bottle: Bottle?, engine: WineEngine?, installed: Bool, settings: Settings) -> [Check] {
         var checks: [Check] = []
 
         #if arch(arm64)
@@ -36,11 +36,10 @@ enum Diagnostics {
                             detail: String(v.majorVersion) + "." + String(v.minorVersion) + "." + String(v.patchVersion),
                             state: macOK ? .ok : .fail))
 
-        if let cx = crossOver {
-            let version = crossOverVersion(cx) ?? "unknown"
-            checks.append(Check(name: "CrossOver", detail: version + " at " + cx.path, state: .ok))
+        if let engine {
+            checks.append(Check(name: engine.kind.label, detail: engine.name + " at " + engine.root.path, state: .ok))
         } else {
-            checks.append(Check(name: "CrossOver", detail: "Not installed in /Applications", state: .fail))
+            checks.append(Check(name: "Wine engine", detail: "No CrossOver or Highball engine found", state: .fail))
         }
 
         guard let bottle else {
@@ -54,7 +53,7 @@ enum Diagnostics {
             checks.append(Check(name: "D3DMetal provider", detail: "apd12.dll present in the bottle", state: .ok))
         } else {
             checks.append(Check(name: "D3DMetal provider",
-                                detail: "apd12.dll missing - run the game once through CrossOver first",
+                                detail: "apd12.dll missing - run the game once through Highball or CrossOver first",
                                 state: .fail))
         }
 
